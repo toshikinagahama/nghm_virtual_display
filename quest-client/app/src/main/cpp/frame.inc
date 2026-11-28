@@ -83,20 +83,37 @@ constexpr int kGearPxW = 256, kGearPxH = 112;
 constexpr float kCornerM = 0.10f;  // grab handles: the top-left and top-right 10 cm squares of each screen
 const uint32_t kAccent = ui::rgba(90, 169, 255);
 
-XrPosef gearPose(const App& a) {
-    // Just above the top edge of the screens (a 1.2 m wide 16:9 screen at 1 m reaches ~+0.34 m).
-    float top = 0.34f;
+/// Centre-top of the screen group: buttons follow the screens wherever they were dragged.
+/// Returns the pose of the point between the settings button and the battery badge.
+XrPosef buttonBarPose(const App& a) {
+    float sx = 0, sy = 0, topAngle = -1e9f, dist = 1e9f;
     for (const auto& s : a.screens) {
-        const DisplayConfig& c = s.cfg;
-        float h = c.widthM * float(c.height) / float(c.width);
+        const DisplayConfig& c = a.grab.screenId == s.cfg.id ? a.grab.cfg : s.cfg;
         float d = c.shape == "flat" ? c.distanceM : c.radiusM;
-        // top edge height scaled to the button's 0.95 m distance
-        top = std::max(top, (c.heightM + std::tan(c.pitchDeg * kDeg) * d + h / 2) * 0.95f / std::max(0.3f, d));
+        float h = c.widthM * float(c.height) / float(c.width);
+        sx += std::sin(c.yawDeg * kDeg);
+        sy += std::cos(c.yawDeg * kDeg);
+        // angle of the top edge as seen from the head (heightM folded in)
+        float centre = c.pitchDeg * kDeg + std::atan2(c.heightM * std::cos(c.pitchDeg * kDeg), d);
+        topAngle = std::max(topAngle, centre + std::atan2(h / 2, d));
+        dist = std::min(dist, d);
     }
-    XrVector3f local{0, std::min(top + 0.07f, 0.9f), -0.95f};
-    XrVector3f pos = add(a.anchor.position, rotate(a.anchor.orientation, local));
+    if (a.screens.empty()) { topAngle = 0.3f; dist = 1.0f; }
+    float yaw = a.screens.empty() ? 0.f : std::atan2(sx, sy);
+    float bd = dist * 0.95f;                                  // slightly in front of the screens
+    float pitch = std::min(topAngle + std::atan2(0.065f, bd), 1.2f);
+    XrQuaternionf q = quatMul(quatAxis(0, 1, 0, yaw), quatAxis(1, 0, 0, pitch));
+    XrVector3f pos = add(a.anchor.position, rotate(a.anchor.orientation, rotate(q, {0, 0, -bd})));
     return {faceTowards(pos, a.anchor.position), pos};
 }
+
+XrPosef besideBar(const App& a, float dx) {
+    XrPosef c = buttonBarPose(a);
+    XrVector3f pos = add(c.position, rotate(c.orientation, {dx, 0, 0}));
+    return {c.orientation, pos};
+}
+
+XrPosef gearPose(const App& a) { return besideBar(a, -(kGearW + 0.015f) / 2); }
 
 // ---- input
 
@@ -375,11 +392,6 @@ bool initOverlays(App& a) {
 
 // ---- battery badge next to the settings button
 
-XrPosef besideGear(const App& a, float dx) {
-    XrPosef g = gearPose(a);
-    XrVector3f pos = add(g.position, rotate(a.anchor.orientation, {dx, 0, 0}));
-    return {faceTowards(pos, a.anchor.position), pos};
-}
 
 void updateBatteryOverlay(App& a) {
     const auto& b = a.battery;
@@ -679,7 +691,7 @@ void renderFrame(App& a) {
             updateBatteryOverlay(a);
             a.batteryOverlay.upload();
             if (!a.batteryText.empty())
-                pushQuad(a, L, a.batteryOverlay.swapchain(), kGearPxW, kGearPxH, besideGear(a, kGearW + 0.015f), kGearW, kGearH, true, false);
+                pushQuad(a, L, a.batteryOverlay.swapchain(), kGearPxW, kGearPxH, besideBar(a, (kGearW + 0.015f) / 2), kGearW, kGearH, true, false);
             if (a.panelOpen) pushQuad(a, L, a.panel.swapchain(), kPanelPxW, kPanelPxH, a.panelPose, kPanelW, kPanelH, true, true);
 
             XrPosef head;
