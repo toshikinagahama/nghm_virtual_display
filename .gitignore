@@ -1,0 +1,19 @@
+.DS_Store
+# Swift
+host-mac/.build/
+host-mac/.swiftpm/
+*.xcodeproj/xcuserdata/
+# Android
+quest-client/.gradle/
+quest-client/build/
+quest-client/app/build/
+quest-client/app/.cxx/
+quest-client/local.properties
+*.apk
+# Windows
+host-win/build/
+host-win/out/
+# Captures / logs
+*.h265
+*.hevc
+*.log
