@@ -78,12 +78,22 @@ ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
 constexpr float kPanelW = 0.62f;
 constexpr int kPanelPxW = 1024, kPanelPxH = 1030;
 constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
-constexpr float kGearSize = 0.11f;
+constexpr float kGearW = 0.16f, kGearH = 0.07f;  // rounded-rect button above the screens
+constexpr int kGearPxW = 256, kGearPxH = 112;
 constexpr float kEdgeM = 0.05f;  // grab band around each screen
 const uint32_t kAccent = ui::rgba(90, 169, 255);
 
 XrPosef gearPose(const App& a) {
-    XrVector3f local{0, -0.45f, -0.9f};
+    // Just above the top edge of the screens (a 1.2 m wide 16:9 screen at 1 m reaches ~+0.34 m).
+    float top = 0.34f;
+    for (const auto& s : a.screens) {
+        const DisplayConfig& c = s.cfg;
+        float h = c.widthM * float(c.height) / float(c.width);
+        float d = c.shape == "flat" ? c.distanceM : c.radiusM;
+        // top edge height scaled to the button's 0.95 m distance
+        top = std::max(top, (c.heightM + std::tan(c.pitchDeg * kDeg) * d + h / 2) * 0.95f / std::max(0.3f, d));
+    }
+    XrVector3f local{0, std::min(top + 0.07f, 0.9f), -0.95f};
     XrVector3f pos = add(a.anchor.position, rotate(a.anchor.orientation, local));
     return {faceTowards(pos, a.anchor.position), pos};
 }
@@ -324,9 +334,9 @@ void drawStaticOverlays(App& a) {
     {
         ui::Canvas& c = a.gear.canvas;
         c.clear(0);
-        c.circle(96, 96, 92, ui::rgba(24, 27, 34, 235));
-        int tw = a.font.measure("設定", 46);
-        a.font.draw(c, 96 - tw / 2, 70, "設定", 46, ui::rgba(230, 232, 238));
+        c.roundRect({2, 2, kGearPxW - 4, kGearPxH - 4}, 26, ui::rgba(24, 27, 34));
+        int tw = a.font.measure("設定", 52);
+        a.font.draw(c, (kGearPxW - tw) / 2, (kGearPxH - 66) / 2, "設定", 52, ui::rgba(230, 232, 238));
         a.gear.dirty = true;
     }
     // cursor dot
@@ -354,7 +364,7 @@ void drawStaticOverlays(App& a) {
 bool initOverlays(App& a) {
     if (!a.font.loaded()) a.font.load("/system/fonts/NotoSansCJK-Regular.ttc");
     auto mk = [&](ui::Overlay& o, int w, int h) { return o.create(a.session, a.xrCreateSwapchainAndroidSurfaceKHR, a.env, w, h); };
-    if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, 192, 192) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
+    if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, kGearPxW, kGearPxH) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
         !mk(a.highlight, 8, 8)) {
         return false;
     }
@@ -393,7 +403,7 @@ void updateInteraction(App& a, XrTime t) {
             }
         };
         if (a.panelOpen) consider(App::HandInput::Panel, quadGeom(a.panelPose, kPanelW, kPanelH), -1);
-        consider(App::HandInput::Gear, quadGeom(gearPose(a), kGearSize, kGearSize), -1);
+        consider(App::HandInput::Gear, quadGeom(gearPose(a), kGearW, kGearH), -1);
         for (size_t i = 0; i < a.screens.size(); i++) {
             const DisplayConfig& c = a.grab.screenId == a.screens[i].cfg.id ? a.grab.cfg : a.screens[i].cfg;
             consider(App::HandInput::Screen, geometry(a, c), int(i));
@@ -627,7 +637,7 @@ void renderFrame(App& a) {
             a.cursor.upload();
             a.laser.upload();
             a.highlight.upload();
-            pushQuad(a, L, a.gear.swapchain(), 192, 192, gearPose(a), kGearSize, kGearSize, true, false);
+            pushQuad(a, L, a.gear.swapchain(), kGearPxW, kGearPxH, gearPose(a), kGearW, kGearH, true, false);
             if (a.panelOpen) pushQuad(a, L, a.panel.swapchain(), kPanelPxW, kPanelPxH, a.panelPose, kPanelW, kPanelH, true, true);
 
             XrPosef head;
