@@ -269,6 +269,14 @@ struct App {
     } grab;
     XrTime lastFrameTime = 0;
 
+    struct Battery {
+        bool valid = false, charging = false;
+        int pct = -1, chargeUah = 0;
+        float currentMa = 0;  // smoothed; negative = discharging
+    } battery;
+    ui::Overlay batteryOverlay;
+    std::string batteryText;  // what the overlay currently shows
+
     AudioPlayer audio;
     std::atomic<int64_t> lastAudioUs{0};
 
@@ -655,9 +663,32 @@ void sendHello(App& a) {
     a.conn.sendText(qvd::MsgType::Hello, buf);
 }
 
-int readBattery() {
-    // sysfs battery is blocked by SELinux for apps; TODO: BatteryManager via JNI.
-    return -1;
+/// Battery via android.os.BatteryManager (sysfs is blocked by SELinux for apps). Main thread only.
+void readBattery(App& a) {
+    JNIEnv* env = a.env;
+    static jobject bm = nullptr;
+    static jmethodID getInt = nullptr, isCharging = nullptr;
+    if (!bm) {
+        jclass ctx = env->FindClass("android/content/Context");
+        jmethodID gss = env->GetMethodID(ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+        jstring name = env->NewStringUTF("batterymanager");
+        jobject o = env->CallObjectMethod(a.android->activity->clazz, gss, name);
+        env->DeleteLocalRef(name);
+        if (env->ExceptionCheck() || !o) { env->ExceptionClear(); return; }
+        bm = env->NewGlobalRef(o);
+        jclass bmc = env->FindClass("android/os/BatteryManager");
+        getInt = env->GetMethodID(bmc, "getIntProperty", "(I)I");
+        isCharging = env->GetMethodID(bmc, "isCharging", "()Z");
+    }
+    auto& b = a.battery;
+    b.pct = env->CallIntMethod(bm, getInt, 4);          // BATTERY_PROPERTY_CAPACITY
+    int currentUa = env->CallIntMethod(bm, getInt, 2);  // BATTERY_PROPERTY_CURRENT_NOW (+ = charging)
+    b.chargeUah = env->CallIntMethod(bm, getInt, 1);    // BATTERY_PROPERTY_CHARGE_COUNTER
+    b.charging = env->CallBooleanMethod(bm, isCharging);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return; }
+    // Smooth the instantaneous current; it jumps around with load.
+    b.currentMa = b.valid ? b.currentMa * 0.8f + currentUa / 1000.f * 0.2f : currentUa / 1000.f;
+    b.valid = true;
 }
 
 void sendStats(App& a) {
@@ -678,8 +709,14 @@ void sendStats(App& a) {
         s += buf;
         first = false;
     }
-    int bat = readBattery();
-    s += "],\"audioBufferMs\":" + std::to_string(a.audio.bufferedMs()) + ",\"batteryPct\":" + (bat >= 0 ? std::to_string(bat) : std::string("null")) + "}";
+    readBattery(a);
+    const auto& b = a.battery;
+    char tail[256];
+    snprintf(tail, sizeof(tail),
+             "],\"audioBufferMs\":%d,\"batteryPct\":%d,\"charging\":%s,\"batteryMa\":%.0f,\"batteryMah\":%d,\"background\":\"%s\"}",
+             a.audio.bufferedMs(), b.valid ? b.pct : -1, b.charging ? "true" : "false", b.currentMa, b.chargeUah / 1000,
+             a.passthroughOn ? "passthrough" : "dark");
+    s += tail;
     a.conn.sendText(qvd::MsgType::Stats, s);
 }
 

@@ -80,7 +80,7 @@ constexpr int kPanelPxW = 1024, kPanelPxH = 1030;
 constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
 constexpr float kGearW = 0.16f, kGearH = 0.07f;  // rounded-rect button above the screens
 constexpr int kGearPxW = 256, kGearPxH = 112;
-constexpr float kEdgeM = 0.05f;  // grab band around each screen
+constexpr float kCornerM = 0.10f;  // grab handles: the top-left and top-right 10 cm squares of each screen
 const uint32_t kAccent = ui::rgba(90, 169, 255);
 
 XrPosef gearPose(const App& a) {
@@ -325,7 +325,7 @@ void drawPanelImpl(App& a) {
 
     button({40, y, 944, 64}, "画面を正面に戻す", btn, [&a] { a.recenterRequested = true; });
     y += 84;
-    f.draw(c, 40, y, "画面の端をトリガー/指でつまんで移動。前後はスティック/手を前後に。", 24, dim);
+    f.draw(c, 40, y, "画面の左上・右上の角をトリガー/指でつまんで移動。前後はスティック/手を前後に。", 24, dim);
     a.panel.dirty = true;
 }
 
@@ -364,13 +364,50 @@ void drawStaticOverlays(App& a) {
 bool initOverlays(App& a) {
     if (!a.font.loaded()) a.font.load("/system/fonts/NotoSansCJK-Regular.ttc");
     auto mk = [&](ui::Overlay& o, int w, int h) { return o.create(a.session, a.xrCreateSwapchainAndroidSurfaceKHR, a.env, w, h); };
-    if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, kGearPxW, kGearPxH) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
+    if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, kGearPxW, kGearPxH) || !mk(a.batteryOverlay, kGearPxW, kGearPxH) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
         !mk(a.highlight, 8, 8)) {
         return false;
     }
     drawStaticOverlays(a);
     drawPanel(a);  // pre-render so the first open is instant (also logs the redraw cost)
     return true;
+}
+
+// ---- battery badge next to the settings button
+
+XrPosef besideGear(const App& a, float dx) {
+    XrPosef g = gearPose(a);
+    XrVector3f pos = add(g.position, rotate(a.anchor.orientation, {dx, 0, 0}));
+    return {faceTowards(pos, a.anchor.position), pos};
+}
+
+void updateBatteryOverlay(App& a) {
+    const auto& b = a.battery;
+    if (!b.valid) return;
+    std::string sub;
+    if (b.charging) sub = "充電中";
+    else if (b.currentMa < -50) {
+        float hours = b.chargeUah / 1000.f / -b.currentMa;
+        char buf[32];
+        snprintf(buf, sizeof(buf), "残り約%.1f時間", hours);
+        sub = buf;
+    }
+    std::string key = std::to_string(b.pct) + "|" + sub;
+    if (key == a.batteryText) return;
+    a.batteryText = key;
+
+    ui::Canvas& c = a.batteryOverlay.canvas;
+    c.clear(0);
+    c.roundRect({2, 2, kGearPxW - 4, kGearPxH - 4}, 26, ui::rgba(24, 27, 34));
+    // battery glyph
+    uint32_t col = b.pct <= 20 ? ui::rgba(239, 107, 107) : (b.charging ? ui::rgba(76, 195, 138) : ui::rgba(230, 232, 238));
+    c.frame({22, 34, 56, 30}, 3, col);
+    c.fill({78, 42, 5, 14}, col);
+    c.fill({27, 39, std::max(1, 46 * std::clamp(b.pct, 0, 100) / 100), 20}, col);
+    std::string pct = std::to_string(b.pct) + "%";
+    a.font.draw(c, 96, sub.empty() ? 26 : 10, pct, sub.empty() ? 52 : 44, ui::rgba(230, 232, 238));
+    if (!sub.empty()) a.font.draw(c, 96, 64, sub, 26, ui::rgba(138, 146, 163));
+    a.batteryOverlay.dirty = true;
 }
 
 // ---- interaction
@@ -398,8 +435,9 @@ void updateInteraction(App& a, XrTime t) {
                 h.v = v;
                 h.hitDist = d;
                 h.hitPoint = add(h.origin, mul(h.dir, d));
-                h.onEdge = tgt == App::HandInput::Screen &&
-                           (u * g.w < kEdgeM || (1 - u) * g.w < kEdgeM || v * g.h < kEdgeM || (1 - v) * g.h < kEdgeM);
+                // Only the two top corners grab, so the bottom (taskbar/dock) and sides never move a screen by accident.
+                h.onEdge = tgt == App::HandInput::Screen && v * g.h < kCornerM &&
+                           (u * g.w < kCornerM || (1 - u) * g.w < kCornerM);
             }
         };
         if (a.panelOpen) consider(App::HandInput::Panel, quadGeom(a.panelPose, kPanelW, kPanelH), -1);
@@ -462,7 +500,7 @@ void updateInteraction(App& a, XrTime t) {
 
     for (int i = 0; i < 2; i++) {
         auto& h = a.hands[i];
-        bool startGrab = h.target == App::HandInput::Screen && ((h.selectPressed && h.onEdge) || h.grabPressed);
+        bool startGrab = h.target == App::HandInput::Screen && h.onEdge && (h.selectPressed || h.grabPressed);
         if (startGrab) {
             const Screen& s = a.screens[size_t(h.screen)];
             ScreenGeom g = geometry(a, s.cfg);
@@ -638,6 +676,10 @@ void renderFrame(App& a) {
             a.laser.upload();
             a.highlight.upload();
             pushQuad(a, L, a.gear.swapchain(), kGearPxW, kGearPxH, gearPose(a), kGearW, kGearH, true, false);
+            updateBatteryOverlay(a);
+            a.batteryOverlay.upload();
+            if (!a.batteryText.empty())
+                pushQuad(a, L, a.batteryOverlay.swapchain(), kGearPxW, kGearPxH, besideGear(a, kGearW + 0.015f), kGearW, kGearH, true, false);
             if (a.panelOpen) pushQuad(a, L, a.panel.swapchain(), kPanelPxW, kPanelPxH, a.panelPose, kPanelW, kPanelH, true, true);
 
             XrPosef head;
