@@ -97,6 +97,7 @@
 | `remove` | `id` | 削除（後ろの画面は作り直さず番号だけ詰める） |
 | `audio` | `output` | `mac` / `quest` |
 | `background` | `value` | `passthrough` / `dark` |
+| `mode` | `value` | `extended`（仮想の拡張ディスプレイ）/ `mirror`（Macのメイン画面を映し、Macの画面は消灯） |
 | `hands` | `value` (bool) | 手で操作（ハンドトラッキング） |
 | `powersave` | `value` (bool) | 省電力（72Hz、CPU/GPU省電力レベル） |
 | `sensors` | `value` (bool) | センサーをPCへ送信 |

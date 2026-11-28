@@ -76,7 +76,7 @@ ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
 }
 
 constexpr float kPanelW = 0.62f;
-constexpr int kPanelPxW = 1024, kPanelPxH = 1210;
+constexpr int kPanelPxW = 1024, kPanelPxH = 1300;
 constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
 constexpr float kGearW = 0.16f, kGearH = 0.07f;  // rounded-rect button above the screens
 constexpr int kGearPxW = 256, kGearPxH = 112;
@@ -305,31 +305,39 @@ void drawPanelImpl(App& a) {
     const auto& cfg = a.uiConfig;
     int y = 110;
     const int n = int(cfg.displays.size());
+    const bool mirror = cfg.mirror;
+
+    f.draw(c, 40, y + 12, "表示", 32, text);
+    button({200, y, 380, 64}, "拡張ディスプレイ", mirror ? btn : sel, [&a] { sendControl(a, "{\"op\":\"mode\",\"value\":\"extended\"}"); });
+    button({604, y, 380, 64}, "ミラーリング", mirror ? sel : btn, [&a] { sendControl(a, "{\"op\":\"mode\",\"value\":\"mirror\"}"); });
+    y += 90;
     for (int i = 0; i < n; i++) {
         const DisplayConfig d = cfg.displays[size_t(i)];
-        f.draw(c, 40, y + 10, "画面 " + std::to_string(i + 1), 32, text);
+        f.draw(c, 40, y + 10, mirror ? "Mac画面" : "画面 " + std::to_string(i + 1), 32, text);
         int ri = resIndex(d);
         auto setRes = [&a, i](int idx) {
             const Res& r = kResolutions[(idx + kResCount) % kResCount];
             sendControl(a, "{\"op\":\"resolution\",\"id\":" + std::to_string(i) + ",\"width\":" + std::to_string(r.w) +
                                ",\"height\":" + std::to_string(r.h) + "}");
         };
-        button({170, y, 56, 60}, "◀", btn, [=] { setRes(ri - 1); });
+        button({170, y, 56, 60}, "◀", btn, [=] { setRes(ri - 1); }, !mirror);
         char label[64];
-        snprintf(label, sizeof(label), "%s %dx%d", kResolutions[ri].label, d.width, d.height);
+        if (mirror) snprintf(label, sizeof(label), "%dx%d", d.width, d.height);
+        else snprintf(label, sizeof(label), "%s %dx%d", kResolutions[ri].label, d.width, d.height);
         int lw = f.measure(label, 28);
         f.draw(c, 236 + (300 - lw) / 2, y + 12, label, 28, text);
-        button({546, y, 56, 60}, "▶", btn, [=] { setRes(ri + 1); });
+        button({546, y, 56, 60}, "▶", btn, [=] { setRes(ri + 1); }, !mirror);
         bool flat = d.shape == "flat";
         button({620, y, 170, 60}, flat ? "平面" : "湾曲", btn, [&a, i, flat] {
             sendControl(a, "{\"op\":\"shape\",\"id\":" + std::to_string(i) + ",\"shape\":\"" + (flat ? "curved" : "flat") + "\"}");
         });
         button({808, y, 176, 60}, "削除", danger, [&a, i] {
             sendControl(a, "{\"op\":\"remove\",\"id\":" + std::to_string(i) + "}");
-        }, n > 1);
+        }, n > 1 && !mirror);
         y += 84;
     }
-    button({40, y, 944, 64}, "＋ 画面を追加", btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); }, n < qvd::kMaxDisplays);
+    button({40, y, 944, 64}, mirror ? "ミラー中はMacの画面は消灯" : "＋ 画面を追加", btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); },
+           n < qvd::kMaxDisplays && !mirror);
     y += 110;
 
     bool questAudio = cfg.audioOutput == "quest";

@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreVideo
 import Foundation
 
@@ -18,10 +19,13 @@ final class DisplayPipeline {
     private var waitingForKeyframe = true
 
     var channel: UInt8 { UInt8(config.id) }
-    var displayID: UInt32? { virtualDisplay?.displayID }
+    var displayID: UInt32? { mirrorDisplayID ?? virtualDisplay?.displayID }
+    /// When set, capture this existing display (mirroring) instead of creating a virtual one.
+    private let mirrorDisplayID: CGDirectDisplayID?
 
-    init(config: DisplayConfig, server: QVDServer, dumpDir: URL?) {
+    init(config: DisplayConfig, server: QVDServer, dumpDir: URL?, mirror: CGDirectDisplayID? = nil) {
         self.config = config
+        self.mirrorDisplayID = mirror
         self.server = server
         if let dumpDir {
             let url = dumpDir.appendingPathComponent("display\(config.id).\(config.codec == "h264" ? "h264" : "h265")")
@@ -32,11 +36,18 @@ final class DisplayPipeline {
     }
 
     func start() async throws {
-        guard let vd = VirtualDisplay(index: config.id, pixelWidth: config.width, pixelHeight: config.height,
-                                      fps: config.fps, hiDPI: config.hiDPI) else {
-            throw QVDError("could not create virtual display \(config.id)")
+        let sourceID: CGDirectDisplayID
+        if let mirrorDisplayID {
+            sourceID = mirrorDisplayID
+            log("display \(config.id): mirroring Mac display \(mirrorDisplayID) at \(config.width)x\(config.height)")
+        } else {
+            guard let vd = VirtualDisplay(index: config.id, pixelWidth: config.width, pixelHeight: config.height,
+                                          fps: config.fps, hiDPI: config.hiDPI) else {
+                throw QVDError("could not create virtual display \(config.id)")
+            }
+            virtualDisplay = vd
+            sourceID = vd.displayID
         }
-        virtualDisplay = vd
 
         encoder = try VideoEncoder(width: config.width, height: config.height, fps: config.fps,
                                    bitrateMbps: config.bitrateMbps, hevc: config.codec != "h264") { [weak self] f in
@@ -50,7 +61,7 @@ final class DisplayPipeline {
             self.stateLock.lock(); self.lastPixelBuffer = pb; self.stateLock.unlock()
             self.encoder?.encode(pb, captureUs: t)
         }
-        try await cap.start(displayID: vd.displayID, width: config.width, height: config.height, fps: config.fps)
+        try await cap.start(displayID: sourceID, width: config.width, height: config.height, fps: config.fps)
         capture = cap
     }
 

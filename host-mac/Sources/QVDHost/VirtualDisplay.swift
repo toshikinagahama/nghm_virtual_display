@@ -39,6 +39,27 @@ final class VirtualDisplay {
             return nil
         }
         log("virtual display \(index): id=\(display.displayID) \(pixelWidth)x\(pixelHeight)@\(fps) hiDPI=\(hiDPI)")
+        Self.ensureExtended(display.displayID)
+    }
+
+    /// macOS remembers per-display arrangement, including "mirror". A mirrored virtual display has no
+    /// desktop of its own (and is invisible to ScreenCaptureKit), so always force it back to extended.
+    static func ensureExtended(_ id: CGDirectDisplayID) {
+        let mirrorOf = CGDisplayMirrorsDisplay(id)
+        var isSource = false
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        for other in ids.prefix(Int(n)) where CGDisplayMirrorsDisplay(other) == id { isSource = true }
+        guard mirrorOf != kCGNullDirectDisplay || isSource else { return }
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return }
+        CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay)
+        for other in ids.prefix(Int(n)) where CGDisplayMirrorsDisplay(other) == id {
+            CGConfigureDisplayMirrorOfDisplay(cfg, other, kCGNullDirectDisplay)
+        }
+        let r = CGCompleteDisplayConfiguration(cfg, .forSession)
+        log("virtual display \(id) was mirrored (of \(mirrorOf)); switched to extended: \(r == .success)")
     }
 }
 

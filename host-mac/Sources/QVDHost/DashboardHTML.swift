@@ -74,6 +74,10 @@ let dashboardHTML = #"""
     <section>
       <h2>設定</h2>
       <div class="row">
+        <div><label>表示モード</label><select id="mode"><option value="extended">拡張ディスプレイ</option><option value="mirror">ミラーリング（Macの画面は消灯）</option></select></div>
+        <div></div>
+      </div>
+      <div class="row">
         <div><label>画面数</label><select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
         <div><label>背景</label><select id="background"><option value="passthrough">パススルー</option><option value="dark">暗い部屋</option></select></div>
       </div>
@@ -177,6 +181,7 @@ function resOptions(d) {
 function renderCfg() {
   document.getElementById('count').value = cfg.displays.length;
   document.getElementById('background').value = cfg.background;
+  document.getElementById('mode').value = cfg.mode || 'extended';
   document.getElementById('audioOutput').value = cfg.audioOutput || 'mac';
   document.getElementById('handInput').value = String(!!cfg.handInput);
   document.getElementById('powerSave').value = String(!!cfg.powerSave);
@@ -209,6 +214,7 @@ function renderCfg() {
 }
 function readCfg() {
   cfg.background = document.getElementById('background').value;
+  cfg.mode = document.getElementById('mode').value;
   cfg.audioOutput = document.getElementById('audioOutput').value;
   cfg.handInput = document.getElementById('handInput').value === 'true';
   cfg.powerSave = document.getElementById('powerSave').value === 'true';

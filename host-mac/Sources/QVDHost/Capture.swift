@@ -19,7 +19,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The virtual display can take a moment to show up in SCShareableContent, so retry.
     func start(displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int) async throws {
         var scDisplay: SCDisplay?
-        for _ in 0..<40 {
+        for _ in 0..<100 {  // up to 10 s: macOS can be slow to publish a new display
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             scDisplay = content.displays.first { $0.displayID == displayID }
             if scDisplay != nil { break }

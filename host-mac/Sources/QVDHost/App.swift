@@ -32,7 +32,7 @@ final class App {
     func start(dashboardPort: UInt16?) async throws {
         server.onConnect = { [weak self] in DispatchQueue.main.async { self?.clientConnected() } }
         server.onDisconnect = { [weak self] in
-            DispatchQueue.main.async { self?.hello = nil; self?.clientStats = nil; self?.updateAudio() }
+            DispatchQueue.main.async { self?.hello = nil; self?.clientStats = nil; self?.updateAudio(); self?.updateBlank() }
         }
         server.onMessage = { [weak self] m in self?.handle(m) }
         try server.start()
@@ -43,7 +43,7 @@ final class App {
             }
             try dashboard.start(port: dashboardPort)
         }
-        await rebuild(all: config.displays.map(\.id))
+        await rebuild(all: config.effective().displays.map(\.id))
         let t = DispatchSource.makeTimerSource(queue: .main)
         t.schedule(deadline: .now() + 1, repeating: 1)
         t.setEventHandler { [weak self] in self?.tick() }
@@ -58,13 +58,26 @@ final class App {
         let old = config
         config = new
         if persist { new.save() }
+        let oldEff = old.effective(), newEff = new.effective()
         var changed: [Int] = []
-        for d in new.displays {
-            if d.id >= old.displays.count || d.needsRebuild(from: old.displays[d.id]) { changed.append(d.id) }
+        if old.mode != new.mode {
+            // Switching extended <-> mirror: tear everything down and start over.
+            changed = Array(newEff.displays.indices)
+            await rebuild(all: [], trimTo: 0)
+        } else {
+            for d in newEff.displays {
+                if d.id >= oldEff.displays.count || d.needsRebuild(from: oldEff.displays[d.id]) { changed.append(d.id) }
+            }
         }
-        await rebuild(all: changed, trimTo: new.displays.count)
+        await rebuild(all: changed, trimTo: newEff.displays.count)
         sendConfig()
         updateAudio()
+        updateBlank()
+    }
+
+    /// Mirroring turns the Mac's own screens off, but only while the Quest is actually connected.
+    func updateBlank() {
+        if config.mode == "mirror" && server.isConnected { ScreenBlanker.blank() } else { ScreenBlanker.restore() }
     }
 
     /// Recreate the given pipelines (and drop any beyond `trimTo`).
@@ -77,21 +90,35 @@ final class App {
         }
         for id in ids.sorted() {
             if id < pipelines.count { pipelines[id].stop() }
-            let p = DisplayPipeline(config: config.displays[id], server: server, dumpDir: dumpDir)
+            let eff = config.effective()
+            let p = DisplayPipeline(config: eff.displays[id], server: server, dumpDir: dumpDir,
+                                    mirror: config.mode == "mirror" ? MacScreen.mainID : nil)
             if id < pipelines.count { pipelines[id] = p } else { pipelines.append(p) }
         }
         // Pipelines beyond the current list (display count increased) were appended above in order.
         for id in ids.sorted() {
-            do {
-                try await pipelines[id].start()
-            } catch {
-                log("display \(id) failed to start: \(error)")
+            for attempt in 1...3 {
+                do {
+                    try await pipelines[id].start()
+                    break
+                } catch {
+                    log("display \(id) failed to start (attempt \(attempt)): \(error)")
+                    guard attempt < 3 else { break }
+                    // Start over with a fresh virtual display.
+                    pipelines[id].stop()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    let eff = config.effective()
+                    guard id < eff.displays.count else { break }
+                    pipelines[id] = DisplayPipeline(config: eff.displays[id], server: server, dumpDir: dumpDir,
+                                                    mirror: config.mode == "mirror" ? MacScreen.mainID : nil)
+                }
             }
+            pipelines[id].requestKeyframe()
         }
     }
 
     private func configJSON() -> [String: Any] {
-        guard let data = try? JSONEncoder().encode(config),
+        guard let data = try? JSONEncoder().encode(config.effective()),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         return obj
     }
@@ -102,6 +129,7 @@ final class App {
         sendConfig()
         pipelines.forEach { $0.requestKeyframe() }
         updateAudio()
+        updateBlank()
     }
 
     /// Stream system audio to the Quest (and silence the Mac) only while "quest" is selected and connected.
@@ -138,6 +166,7 @@ final class App {
     func shutdown() {
         audio?.stop()
         MacOutputMute.restore()
+        ScreenBlanker.restore()
     }
 
     // MARK: messages from Quest (server queue)
@@ -211,18 +240,18 @@ final class App {
             if let v = num("distanceM") { c.displays[id].distanceM = v }
             if let v = num("radiusM") { c.displays[id].radiusM = v }
             if let v = num("heightM") { c.displays[id].heightM = v }
-        case "resolution" where valid:
+        case "resolution" where valid && c.mode != "mirror":
             if let w = num("width"), let h = num("height") { c.displays[id].width = Int(w); c.displays[id].height = Int(h) }
         case "shape" where valid:
             c.displays[id].shape = (o["shape"] as? String) == "flat" ? "flat" : "curved"
-        case "add" where c.displays.count < QVD.maxDisplays:
+        case "add" where c.displays.count < QVD.maxDisplays && c.mode != "mirror":
             var d = c.displays.last ?? DisplayConfig(id: 0)
             d.id = c.displays.count
             // Place it to the right of the last screen.
             let span = d.shape == "curved" ? d.widthM / d.radiusM * 180 / .pi : 2 * atan(d.widthM / 2 / d.distanceM) * 180 / .pi
             d.yawDeg -= span + 2
             c.displays.append(d)
-        case "remove" where valid && c.displays.count > 1:
+        case "remove" where valid && c.displays.count > 1 && c.mode != "mirror":
             await removeDisplay(id)
             return
         case "audio":
@@ -231,6 +260,8 @@ final class App {
             c.sensorStream = (o["value"] as? Bool) ?? false
         case "powersave":
             c.powerSave = (o["value"] as? Bool) ?? false
+        case "mode":
+            c.mode = (o["value"] as? String) == "mirror" ? "mirror" : "extended"
         case "hands":
             c.handInput = (o["value"] as? Bool) ?? false
         case "background":

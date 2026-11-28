@@ -26,6 +26,7 @@ struct DisplayConfig: Codable, Equatable {
 }
 
 struct AppConfig: Codable, Equatable {
+    var mode: String = "extended"           // "extended" (virtual displays) | "mirror" (the Mac's main screen)
     var background: String = "passthrough"  // "passthrough" | "dark"
     var audioOutput: String = "mac"         // "mac" | "quest"
     var handInput: Bool = false             // hand tracking pointer on the Quest (off saves battery)
@@ -37,6 +38,7 @@ struct AppConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "extended"
         background = try c.decodeIfPresent(String.self, forKey: .background) ?? "passthrough"
         audioOutput = try c.decodeIfPresent(String.self, forKey: .audioOutput) ?? "mac"
         handInput = try c.decodeIfPresent(Bool.self, forKey: .handInput) ?? false
@@ -64,6 +66,20 @@ struct AppConfig: Codable, Equatable {
         if let data = try? enc.encode(self) { try? data.write(to: Self.fileURL) }
     }
 
+    /// What actually runs: in mirror mode a single screen at the Mac's own resolution, laid out like display 0.
+    func effective() -> AppConfig {
+        guard mode == "mirror" else { return self }
+        var c = self
+        var d = displays.first ?? DisplayConfig(id: 0)
+        let (w, h) = MacScreen.mirrorSize()
+        d.id = 0
+        d.width = w
+        d.height = h
+        d.hiDPI = false
+        c.displays = [d]
+        return c
+    }
+
     /// Clamp values to what the pipeline supports.
     func sanitized() -> AppConfig {
         var c = self
@@ -82,6 +98,7 @@ struct AppConfig: Codable, Equatable {
             c.displays[i].radiusM = max(0.3, min(20, c.displays[i].radiusM))
         }
         if c.background != "dark" { c.background = "passthrough" }
+        if c.mode != "mirror" { c.mode = "extended" }
         if c.audioOutput != "quest" { c.audioOutput = "mac" }
         return c
     }
