@@ -29,6 +29,7 @@
 | 0x10 | VIDEO_CODEC | H→Q | Annex-B の VPS/SPS/PPS |
 | 0x11 | VIDEO_FRAME | H→Q | `u64 captureTimeUs, u32 flags, Annex-B NAL...`（flags bit0 = keyframe） |
 | 0x12 | FRAME_ACK | Q→H | `u64 captureTimeUs, u32 decodeUs`（表示した画面のフレーム毎。ホスト時計だけで遅延を計測できる） |
+| 0x13 | AUDIO | H→Q | `u64 captureTimeUs` + 48 kHz ステレオ s16le インターリーブ PCM（音声出力先が Quest のときだけ） |
 | 0x20 | SENSOR | Q→H | `u16 count` + `count × Sample` |
 
 ### JSON: Hello

@@ -26,6 +26,7 @@ enum class MsgType : uint8_t {
     VideoCodec = 0x10,
     VideoFrame = 0x11,
     FrameAck = 0x12,
+    Audio = 0x13,
     Sensor = 0x20,
 };
 

@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "audio.h"
 #include "decoder.h"
 #include "json.h"
 #include "net.h"
@@ -261,6 +262,9 @@ struct App {
         DisplayConfig cfg;            // live layout while dragging
     } grab;
     XrTime lastFrameTime = 0;
+
+    AudioPlayer audio;
+    std::atomic<int64_t> lastAudioUs{0};
 
     Connection conn;
     int framesThisSecond = 0;
@@ -581,6 +585,13 @@ void applyConfig(App& a, const AppConfig& c) {
 void onMessage(qvd::MsgType type, uint8_t channel, std::vector<uint8_t>& p) {
     App& a = gApp;
     switch (type) {
+        case qvd::MsgType::Audio:
+            if (p.size() > 8) {
+                a.audio.push(reinterpret_cast<const int16_t*>(p.data() + 8), (p.size() - 8) / 4);
+                a.lastAudioUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch()).count();
+            }
+            break;
         case qvd::MsgType::Recenter:
             a.recenterRequested = true;
             break;
@@ -647,7 +658,7 @@ void sendStats(App& a) {
         first = false;
     }
     int bat = readBattery();
-    s += "],\"batteryPct\":" + (bat >= 0 ? std::to_string(bat) : std::string("null")) + "}";
+    s += "],\"audioBufferMs\":" + std::to_string(a.audio.bufferedMs()) + ",\"batteryPct\":" + (bat >= 0 ? std::to_string(bat) : std::string("null")) + "}";
     a.conn.sendText(qvd::MsgType::Stats, s);
 }
 

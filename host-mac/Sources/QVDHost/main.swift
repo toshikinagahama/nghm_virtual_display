@@ -79,9 +79,17 @@ signal(SIGINT, SIG_IGN)
 let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
 sigint.setEventHandler {
     log("shutting down")
+    app.shutdown()  // un-mute the Mac if we muted it
     exit(0)  // virtual displays disappear with the process
 }
 sigint.resume()
+signal(SIGTERM, SIG_IGN)
+let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+sigterm.setEventHandler {
+    app.shutdown()
+    exit(0)
+}
+sigterm.resume()
 
 Task { @MainActor in
     do {

@@ -18,6 +18,9 @@ final class App {
     private var applying = false
     private(set) var lastSnapshot: [String: Any] = [:]
     private var ticker: DispatchSourceTimer?
+    private var audio: AudioCapture?
+    private var audioStarting = false
+    private var audioBytes = 0
 
     init(config: AppConfig, port: UInt16, dumpDir: URL?, persist: Bool) {
         self.config = config
@@ -28,7 +31,9 @@ final class App {
 
     func start(dashboardPort: UInt16?) async throws {
         server.onConnect = { [weak self] in DispatchQueue.main.async { self?.clientConnected() } }
-        server.onDisconnect = { [weak self] in DispatchQueue.main.async { self?.hello = nil; self?.clientStats = nil } }
+        server.onDisconnect = { [weak self] in
+            DispatchQueue.main.async { self?.hello = nil; self?.clientStats = nil; self?.updateAudio() }
+        }
         server.onMessage = { [weak self] m in self?.handle(m) }
         try server.start()
         if let dashboardPort {
@@ -59,6 +64,7 @@ final class App {
         }
         await rebuild(all: changed, trimTo: new.displays.count)
         sendConfig()
+        updateAudio()
     }
 
     /// Recreate the given pipelines (and drop any beyond `trimTo`).
@@ -95,6 +101,43 @@ final class App {
     private func clientConnected() {
         sendConfig()
         pipelines.forEach { $0.requestKeyframe() }
+        updateAudio()
+    }
+
+    /// Stream system audio to the Quest (and silence the Mac) only while "quest" is selected and connected.
+    func updateAudio() {
+        let want = config.audioOutput == "quest" && server.isConnected
+        if want, audio == nil, !audioStarting {
+            audioStarting = true
+            let cap = AudioCapture { [weak self] pcm, t in
+                guard let self else { return }
+                var payload = Data(capacity: 8 + pcm.count)
+                payload.appendLE(t)
+                payload.append(pcm)
+                if self.server.send(.audio, payload: payload) { self.audioBytes += payload.count }
+            }
+            Task { @MainActor in
+                do {
+                    try await cap.start()
+                    self.audio = cap
+                    MacOutputMute.mute()
+                } catch {
+                    log("audio capture failed: \(error)")
+                }
+                self.audioStarting = false
+                // The setting may have changed while starting.
+                if !(self.config.audioOutput == "quest" && self.server.isConnected) { self.updateAudio() }
+            }
+        } else if !want, let a = audio {
+            a.stop()
+            audio = nil
+            MacOutputMute.restore()
+        }
+    }
+
+    func shutdown() {
+        audio?.stop()
+        MacOutputMute.restore()
     }
 
     // MARK: messages from Quest (server queue)
@@ -235,7 +278,9 @@ final class App {
             "hello": hello ?? NSNull(),
             "sensors": sensors,
             "sensorRate": sensorRate,
+            "audio": ["output": config.audioOutput, "streaming": audio != nil, "kbps": Double(audioBytes) * 8 / dt / 1000],
         ]
+        audioBytes = 0
         dashboard.broadcast(lastSnapshot)
         if server.isConnected { server.send(.ping, payload: { var d = Data(); d.appendLE(Clock.nowUs()); return d }()) }
     }

@@ -77,6 +77,10 @@ let dashboardHTML = #"""
         <div><label>画面数</label><select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
         <div><label>背景</label><select id="background"><option value="passthrough">パススルー</option><option value="dark">暗い部屋</option></select></div>
       </div>
+      <div class="row">
+        <div><label>音声の出力先</label><select id="audioOutput"><option value="mac">Macのスピーカー</option><option value="quest">Quest</option></select></div>
+        <div><label>音声の状態</label><div id="audioState" class="hint" style="padding-top:6px">—</div></div>
+      </div>
       <div id="cfgDisplays"></div>
       <div style="display:flex; gap:8px; margin-top:12px;">
         <button onclick="save()">適用</button>
@@ -142,6 +146,12 @@ es.onmessage = (e) => {
       metric(k+'qrecv','Quest受信 fps', q.recvFps, '', '', 60) +
       `</div></div>`;
   }).join('');
+  if (s.audio) document.getElementById('audioState').textContent =
+    s.audio.streaming ? `Questへ送信中 ${Math.round(s.audio.kbps)} kbps（Macはミュート）` : (s.audio.output === 'quest' ? 'Quest接続待ち' : 'Macで再生');
+  // Settings changed from inside the headset: refresh the form unless the user is editing it.
+  if (cfg && !document.activeElement.closest('#cfgDisplays, select')) fetch('/api/config').then(r => r.json()).then(c => {
+    if (JSON.stringify(c) !== JSON.stringify(cfg)) { cfg = c; renderCfg(); }
+  });
   const sens = s.sensors || {};
   document.getElementById('sensorRate').textContent = s.sensorRate ? `${s.sensorRate} samples/s` : '';
   const keys = Object.keys(sens);
@@ -159,6 +169,7 @@ function resOptions(d) {
 function renderCfg() {
   document.getElementById('count').value = cfg.displays.length;
   document.getElementById('background').value = cfg.background;
+  document.getElementById('audioOutput').value = cfg.audioOutput || 'mac';
   document.getElementById('cfgDisplays').innerHTML = cfg.displays.map((d,i) => `
     <div class="cfgdisp" data-i="${i}">
       <b>画面 ${i+1}</b>
@@ -187,6 +198,7 @@ function renderCfg() {
 }
 function readCfg() {
   cfg.background = document.getElementById('background').value;
+  cfg.audioOutput = document.getElementById('audioOutput').value;
   document.querySelectorAll('.cfgdisp').forEach(el => {
     const d = cfg.displays[+el.dataset.i];
     el.querySelectorAll('[data-f]').forEach(inp => {
