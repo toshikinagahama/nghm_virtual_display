@@ -25,6 +25,7 @@
 | 0x06 | KEYFRAME_REQ | Q→H | なし（channelで画面指定） |
 | 0x07 | LOG | Q→H | UTF-8 テキスト |
 | 0x08 | RECENTER | H→Q | なし。画面を今の正面に置き直す（Quest側でもスティック押し込み・装着時に自動） |
+| 0x09 | CONTROL | Q→H | JSON `{"op": ...}`。VR内の設定パネル・画面移動からの変更要求（下記） |
 | 0x10 | VIDEO_CODEC | H→Q | Annex-B の VPS/SPS/PPS |
 | 0x11 | VIDEO_FRAME | H→Q | `u64 captureTimeUs, u32 flags, Annex-B NAL...`（flags bit0 = keyframe） |
 | 0x12 | FRAME_ACK | Q→H | `u64 captureTimeUs, u32 decodeUs`（表示した画面のフレーム毎。ホスト時計だけで遅延を計測できる） |
@@ -81,3 +82,17 @@
 | 8 | HAND_R_JOINTS | 同上 |
 
 未知の kind は受信側で読み飛ばす（n で長さが分かる）。種類を追加してもバージョンアップ不要。
+
+## CONTROL ops (Q→H)
+
+ホストが設定を更新・保存し、CONFIG を全体に送り直す。
+
+| op | フィールド | 内容 |
+|----|-----------|------|
+| `layout` | `id, yawDeg, pitchDeg, distanceM, radiusM, heightM` | 掴んで動かした画面の新しい配置 |
+| `resolution` | `id, width, height` | 解像度変更（その画面だけ作り直し） |
+| `shape` | `id, shape` | `flat` / `curved` |
+| `add` | — | 最後の画面の右隣に1枚追加（最大4） |
+| `remove` | `id` | 削除（後ろの画面は作り直さず番号だけ詰める） |
+| `audio` | `output` | `mac` / `quest` |
+| `background` | `value` | `passthrough` / `dark` |

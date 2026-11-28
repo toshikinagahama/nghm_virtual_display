@@ -6,7 +6,7 @@ find_package(OpenXR REQUIRED CONFIG)
 add_library(native_app_glue STATIC ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
 target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
 
-add_library(qvd SHARED main.cpp net.cpp decoder.cpp)
+add_library(qvd SHARED main.cpp net.cpp decoder.cpp ui.cpp)
 target_include_directories(qvd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../protocol)
 target_compile_options(qvd PRIVATE -Wall -Wno-missing-field-initializers)
 # Keep the NativeActivity entry point from being stripped.

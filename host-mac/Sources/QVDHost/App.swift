@@ -117,6 +117,10 @@ final class App {
             DispatchQueue.main.async { self.clientStats = obj }
         case .log:
             log("[quest] \(String(decoding: m.payload, as: UTF8.self))")
+        case .control:
+            guard let obj = try? JSONSerialization.jsonObject(with: m.payload) as? [String: Any] else { return }
+            log("control from Quest: \(String(decoding: m.payload, as: UTF8.self))")
+            DispatchQueue.main.async { Task { @MainActor in await self.handleControl(obj) } }
         case .sensor:
             let parsed = Self.parseSensors(m.payload)
             DispatchQueue.main.async {
@@ -147,6 +151,60 @@ final class App {
             latest[name] = n > 16 ? ["t": ts, "n": n] : ["t": ts, "v": values]
         }
         return (latest, count)
+    }
+
+    // MARK: control from the Quest settings panel / grab-and-move
+
+    private func handleControl(_ o: [String: Any]) async {
+        guard !applying, let op = o["op"] as? String else { return }
+        var c = config
+        let id = (o["id"] as? NSNumber)?.intValue ?? -1
+        let valid = id >= 0 && id < c.displays.count
+        func num(_ k: String) -> Double? { (o[k] as? NSNumber)?.doubleValue }
+        switch op {
+        case "layout" where valid:
+            if let v = num("yawDeg") { c.displays[id].yawDeg = v }
+            if let v = num("pitchDeg") { c.displays[id].pitchDeg = v }
+            if let v = num("distanceM") { c.displays[id].distanceM = v }
+            if let v = num("radiusM") { c.displays[id].radiusM = v }
+            if let v = num("heightM") { c.displays[id].heightM = v }
+        case "resolution" where valid:
+            if let w = num("width"), let h = num("height") { c.displays[id].width = Int(w); c.displays[id].height = Int(h) }
+        case "shape" where valid:
+            c.displays[id].shape = (o["shape"] as? String) == "flat" ? "flat" : "curved"
+        case "add" where c.displays.count < QVD.maxDisplays:
+            var d = c.displays.last ?? DisplayConfig(id: 0)
+            d.id = c.displays.count
+            // Place it to the right of the last screen.
+            let span = d.shape == "curved" ? d.widthM / d.radiusM * 180 / .pi : 2 * atan(d.widthM / 2 / d.distanceM) * 180 / .pi
+            d.yawDeg -= span + 2
+            c.displays.append(d)
+        case "remove" where valid && c.displays.count > 1:
+            await removeDisplay(id)
+            return
+        case "audio":
+            c.audioOutput = (o["output"] as? String) == "quest" ? "quest" : "mac"
+        case "background":
+            c.background = (o["value"] as? String) == "dark" ? "dark" : "passthrough"
+        default:
+            return
+        }
+        await apply(c)
+    }
+
+    /// Remove one display without disturbing the others: later pipelines keep running and just shift id.
+    private func removeDisplay(_ id: Int) async {
+        pipelines[id].stop()
+        pipelines.remove(at: id)
+        config.displays.remove(at: id)
+        for i in config.displays.indices {
+            config.displays[i].id = i
+            pipelines[i].update(layoutFrom: config.displays[i])
+        }
+        config = config.sanitized()
+        if persist { config.save() }
+        sendConfig()
+        pipelines.forEach { $0.requestKeyframe() }
     }
 
     // MARK: periodic

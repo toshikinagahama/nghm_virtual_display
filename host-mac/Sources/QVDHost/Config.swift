@@ -27,7 +27,17 @@ struct DisplayConfig: Codable, Equatable {
 
 struct AppConfig: Codable, Equatable {
     var background: String = "passthrough"  // "passthrough" | "dark"
+    var audioOutput: String = "mac"         // "mac" | "quest"
     var displays: [DisplayConfig] = [DisplayConfig(id: 0)]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        background = try c.decodeIfPresent(String.self, forKey: .background) ?? "passthrough"
+        audioOutput = try c.decodeIfPresent(String.self, forKey: .audioOutput) ?? "mac"
+        displays = try c.decodeIfPresent([DisplayConfig].self, forKey: .displays) ?? [DisplayConfig(id: 0)]
+    }
 
     static var fileURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -66,6 +76,7 @@ struct AppConfig: Codable, Equatable {
             c.displays[i].radiusM = max(0.3, min(20, c.displays[i].radiusM))
         }
         if c.background != "dark" { c.background = "passthrough" }
+        if c.audioOutput != "quest" { c.audioOutput = "mac" }
         return c
     }
 }

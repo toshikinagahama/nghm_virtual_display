@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -34,6 +35,7 @@
 #include "json.h"
 #include "net.h"
 #include "qvd_protocol.h"
+#include "ui.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "QVD", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "QVD", __VA_ARGS__)
@@ -62,6 +64,7 @@ struct DisplayConfig {
 
 struct AppConfig {
     bool passthrough = true;
+    std::string audioOutput = "mac";  // "mac" | "quest"
     std::vector<DisplayConfig> displays;
 };
 
@@ -70,6 +73,7 @@ std::optional<AppConfig> parseConfig(const std::vector<uint8_t>& payload) {
     if (!json::parse(std::string(payload.begin(), payload.end()), v)) return std::nullopt;
     AppConfig c;
     c.passthrough = v["background"].string("passthrough") != "dark";
+    c.audioOutput = v["audioOutput"].string("mac");
     for (const auto& d : v["displays"].arr) {
         DisplayConfig dc;
         dc.id = int(d["id"].number(double(c.displays.size())));
@@ -109,6 +113,42 @@ XrVector3f rotate(XrQuaternionf q, XrVector3f v) {
     return {r.x, r.y, r.z};
 }
 constexpr float kDeg = float(M_PI / 180.0);
+
+XrVector3f add(XrVector3f a, XrVector3f b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+XrVector3f sub(XrVector3f a, XrVector3f b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+XrVector3f mul(XrVector3f a, float k) { return {a.x * k, a.y * k, a.z * k}; }
+float dot(XrVector3f a, XrVector3f b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+XrVector3f cross(XrVector3f a, XrVector3f b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+float length(XrVector3f a) { return std::sqrt(dot(a, a)); }
+XrVector3f normalize(XrVector3f a) { float l = length(a); return l > 1e-6f ? mul(a, 1 / l) : XrVector3f{0, 0, -1}; }
+XrQuaternionf conj(XrQuaternionf q) { return {-q.x, -q.y, -q.z, q.w}; }
+
+/// Rotation whose local X/Y/Z axes map to the given orthonormal world axes.
+XrQuaternionf quatFromAxes(XrVector3f x, XrVector3f y, XrVector3f z) {
+    float tr = x.x + y.y + z.z;
+    XrQuaternionf q;
+    if (tr > 0) {
+        float s = std::sqrt(tr + 1) * 2;
+        q = {(y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, s / 4};
+    } else if (x.x > y.y && x.x > z.z) {
+        float s = std::sqrt(1 + x.x - y.y - z.z) * 2;
+        q = {s / 4, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s};
+    } else if (y.y > z.z) {
+        float s = std::sqrt(1 + y.y - x.x - z.z) * 2;
+        q = {(y.x + x.y) / s, s / 4, (z.y + y.z) / s, (z.x - x.z) / s};
+    } else {
+        float s = std::sqrt(1 + z.z - x.x - y.y) * 2;
+        q = {(z.x + x.z) / s, (z.y + y.z) / s, s / 4, (x.y - y.x) / s};
+    }
+    return q;
+}
+
+/// Orientation of a layer at `pos` whose front (+Z) faces `eye`, kept upright.
+XrQuaternionf faceTowards(XrVector3f pos, XrVector3f eye) {
+    XrVector3f z = normalize(sub(eye, pos));
+    XrVector3f x = normalize(cross({0, 1, 0}, z));
+    return quatFromAxes(x, cross(z, x), z);
+}
 
 // ---------------------------------------------------------------- app state
 
@@ -155,6 +195,12 @@ struct App {
     XrAction gripPose = XR_NULL_HANDLE;
     XrAction gazePose = XR_NULL_HANDLE;
     XrAction recenterAction = XR_NULL_HANDLE;  // thumbstick click on either controller
+    XrAction aimPose = XR_NULL_HANDLE;
+    XrAction selectAction = XR_NULL_HANDLE;    // trigger
+    XrAction grabAction = XR_NULL_HANDLE;      // grip (squeeze)
+    XrAction menuAction = XR_NULL_HANDLE;      // left menu button
+    XrAction stickAction = XR_NULL_HANDLE;     // thumbstick 2D
+    XrSpace aimSpaces[2]{};
     XrPath handPaths[2]{};
     XrSpace gripSpaces[2]{};
     XrSpace gazeSpace = XR_NULL_HANDLE;
@@ -182,6 +228,39 @@ struct App {
     std::mutex configMutex;
     std::optional<AppConfig> pendingConfig;
     std::atomic<bool> sendHello{false};
+
+    // UI
+    AppConfig uiConfig;              // last config from the host, shown in the settings panel
+    ui::Font font;
+    bool overlaysReady = false;
+    ui::Overlay panel, gear, highlight, cursor, laser;
+    bool panelOpen = false;
+    XrPosef panelPose{{0, 0, 0, 1}, {0, 0, -0.8f}};
+    struct Button { ui::Rect r; std::function<void()> action; bool enabled = true; };
+    std::vector<Button> panelButtons;
+    int panelHover = -1;
+
+    struct HandInput {
+        bool active = false;          // controller tracked
+        XrVector3f origin{}, dir{0, 0, -1};
+        bool select = false, grab = false, selectPressed = false, grabPressed = false;
+        float stickY = 0;
+        // what the ray hits this frame
+        enum Target { None, Screen, Panel, Gear } target = None;
+        int screen = -1;
+        bool onEdge = false;
+        float hitDist = 0, u = 0, v = 0;
+        XrVector3f hitPoint{};
+    } hands[2];
+    bool menuPressed = false;
+
+    struct Grab {
+        int hand = -1, screenId = -1;
+        float dist = 0;               // controller -> grabbed point
+        float offYaw = 0, offPitch = 0;
+        DisplayConfig cfg;            // live layout while dragging
+    } grab;
+    XrTime lastFrameTime = 0;
 
     Connection conn;
     int framesThisSecond = 0;
@@ -349,15 +428,41 @@ bool initInput(App& a) {
     strcpy(rci.localizedActionName, "Recenter screens");
     XR_CHECK(xrCreateAction(a.actionSet, &rci, &a.recenterAction));
 
+    auto makeAction = [&](XrAction& out, XrActionType type, const char* name, bool perHand) {
+        XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
+        ci.actionType = type;
+        strcpy(ci.actionName, name);
+        strcpy(ci.localizedActionName, name);
+        if (perHand) { ci.countSubactionPaths = 2; ci.subactionPaths = a.handPaths; }
+        return XR_SUCCEEDED(xrCreateAction(a.actionSet, &ci, &out));
+    };
+    if (!makeAction(a.aimPose, XR_ACTION_TYPE_POSE_INPUT, "aim_pose", true) ||
+        !makeAction(a.selectAction, XR_ACTION_TYPE_BOOLEAN_INPUT, "select", true) ||
+        !makeAction(a.grabAction, XR_ACTION_TYPE_BOOLEAN_INPUT, "grab", true) ||
+        !makeAction(a.menuAction, XR_ACTION_TYPE_BOOLEAN_INPUT, "menu", false) ||
+        !makeAction(a.stickAction, XR_ACTION_TYPE_VECTOR2F_INPUT, "stick", true)) {
+        LOGE("could not create actions");
+        return false;
+    }
+
     auto path = [&](const char* s) { XrPath p; xrStringToPath(a.instance, s, &p); return p; };
     XrActionSuggestedBinding touch[] = {{a.gripPose, path("/user/hand/left/input/grip/pose")},
                                         {a.gripPose, path("/user/hand/right/input/grip/pose")},
                                         {a.recenterAction, path("/user/hand/left/input/thumbstick/click")},
-                                        {a.recenterAction, path("/user/hand/right/input/thumbstick/click")}};
+                                        {a.recenterAction, path("/user/hand/right/input/thumbstick/click")},
+                                        {a.aimPose, path("/user/hand/left/input/aim/pose")},
+                                        {a.aimPose, path("/user/hand/right/input/aim/pose")},
+                                        {a.selectAction, path("/user/hand/left/input/trigger/value")},
+                                        {a.selectAction, path("/user/hand/right/input/trigger/value")},
+                                        {a.grabAction, path("/user/hand/left/input/squeeze/value")},
+                                        {a.grabAction, path("/user/hand/right/input/squeeze/value")},
+                                        {a.menuAction, path("/user/hand/left/input/menu/click")},
+                                        {a.stickAction, path("/user/hand/left/input/thumbstick")},
+                                        {a.stickAction, path("/user/hand/right/input/thumbstick")}};
     XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
     sb.interactionProfile = path("/interaction_profiles/oculus/touch_controller");
     sb.suggestedBindings = touch;
-    sb.countSuggestedBindings = 4;
+    sb.countSuggestedBindings = uint32_t(sizeof(touch) / sizeof(touch[0]));
     XR_CHECK(xrSuggestInteractionProfileBindings(a.instance, &sb));
 
     if (a.eyeGazeSupported) {
@@ -381,6 +486,8 @@ bool initInput(App& a) {
         sci.subactionPath = a.handPaths[i];
         sci.poseInActionSpace.orientation.w = 1;
         xrCreateActionSpace(a.session, &sci, &a.gripSpaces[i]);
+        sci.action = a.aimPose;
+        xrCreateActionSpace(a.session, &sci, &a.aimSpaces[i]);
     }
     if (a.gazePose) {
         XrActionSpaceCreateInfo sci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
@@ -449,6 +556,8 @@ bool createScreen(App& a, Screen& s, const DisplayConfig& cfg) {
 
 void applyConfig(App& a, const AppConfig& c) {
     a.passthroughOn = c.passthrough;
+    a.uiConfig = c;
+    a.panel.dirty = true;
     std::vector<Screen> next(c.displays.size());
     for (size_t i = 0; i < c.displays.size(); i++) {
         const auto& cfg = c.displays[i];
@@ -626,143 +735,7 @@ void collectSensors(App& a, XrTime t) {
     a.conn.send(qvd::MsgType::Sensor, 0, b.buf.data(), b.buf.size());
 }
 
-// ---------------------------------------------------------------- frame
-
-XrPosef composePose(const XrPosef& parent, const XrPosef& child) {
-    XrVector3f p = rotate(parent.orientation, child.position);
-    return {quatMul(parent.orientation, child.orientation),
-            {parent.position.x + p.x, parent.position.y + p.y, parent.position.z + p.z}};
-}
-
-void syncInput(App& a) {
-    XrActiveActionSet active{a.actionSet, XR_NULL_PATH};
-    XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
-    sync.countActiveActionSets = 1;
-    sync.activeActionSets = &active;
-    if (XR_FAILED(xrSyncActions(a.session, &sync))) return;
-    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
-    gi.action = a.recenterAction;
-    XrActionStateBoolean st{XR_TYPE_ACTION_STATE_BOOLEAN};
-    if (XR_SUCCEEDED(xrGetActionStateBoolean(a.session, &gi, &st)) && st.changedSinceLastSync && st.currentState) {
-        a.recenterRequested = true;
-    }
-}
-
-/// Re-anchor the layout in front of the user: head position, heading only (ignore pitch/roll).
-void updateAnchor(App& a, XrTime t) {
-    if (!a.recenterRequested && a.anchorValid) return;
-    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
-    if (XR_FAILED(xrLocateSpace(a.viewSpace, a.localSpace, t, &loc))) return;
-    const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
-    if ((loc.locationFlags & need) != need) return;  // headset not worn / tracking lost: try again next frame
-    XrVector3f fwd = rotate(loc.pose.orientation, {0, 0, -1});
-    float yaw = std::atan2(-fwd.x, -fwd.z);
-    a.anchor = {quatAxis(0, 1, 0, yaw), loc.pose.position};
-    a.anchorValid = true;
-    a.recenterRequested = false;
-    LOGI("recentered: yaw %.1f deg, pos %.2f %.2f %.2f", yaw / kDeg, loc.pose.position.x, loc.pose.position.y,
-         loc.pose.position.z);
-}
-
-void renderFrame(App& a) {
-    XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
-    XrFrameState fs{XR_TYPE_FRAME_STATE};
-    if (XR_FAILED(xrWaitFrame(a.session, &wi, &fs))) return;
-    XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
-    xrBeginFrame(a.session, &bi);
-
-    {
-        std::optional<AppConfig> c;
-        {
-            std::lock_guard<std::mutex> lock(a.configMutex);
-            c.swap(a.pendingConfig);
-        }
-        if (c) applyConfig(a, *c);
-    }
-    syncInput(a);
-    updateAnchor(a, fs.predictedDisplayTime);
-
-    std::vector<XrCompositionLayerBaseHeader*> layers;
-    XrCompositionLayerPassthroughFB pt{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
-    std::vector<XrCompositionLayerQuad> quads;
-    std::vector<XrCompositionLayerCylinderKHR> cylinders;
-    std::vector<XrCompositionLayerSettingsFB> settings;
-    std::vector<XrCompositionLayerImageLayoutFB> layouts;
-    layouts.reserve(a.screens.size());
-    quads.reserve(a.screens.size());
-    cylinders.reserve(a.screens.size());
-    settings.reserve(a.screens.size());
-
-    if (fs.shouldRender) {
-        if (a.passthroughOn && a.passthroughLayer) {
-            pt.layerHandle = a.passthroughLayer;
-            layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&pt));
-        }
-        for (auto& s : a.screens) {
-            if (!s.swapchain) continue;
-            const DisplayConfig& c = s.cfg;
-            XrQuaternionf q = quatMul(quatAxis(0, 1, 0, c.yawDeg * kDeg), quatAxis(1, 0, 0, c.pitchDeg * kDeg));
-            XrSwapchainSubImage sub{};
-            sub.swapchain = s.swapchain;
-            sub.imageRect = {{0, 0}, {c.width, c.height}};
-            const void* next = nullptr;
-            if (a.has(XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME)) {
-                // Decoded video lands in the surface top-row-first; the compositor samples GL-style
-                // (bottom row first), so the image would appear upside down and mirrored.
-                XrCompositionLayerImageLayoutFB il{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
-                il.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
-                il.next = const_cast<void*>(next);
-                layouts.push_back(il);
-                next = &layouts.back();
-            }
-            if (a.has(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME)) {
-                // Compositor-side supersampling + sharpening makes small text noticeably crisper.
-                XrCompositionLayerSettingsFB st{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
-                st.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB |
-                                XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
-                st.next = const_cast<void*>(next);
-                settings.push_back(st);
-                next = &settings.back();
-            }
-            if (c.shape == "flat") {
-                XrCompositionLayerQuad l{XR_TYPE_COMPOSITION_LAYER_QUAD};
-                l.next = next;
-                l.space = a.localSpace;
-                l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-                l.subImage = sub;
-                XrVector3f pos = rotate(q, {0, 0, -c.distanceM});
-                l.pose = composePose(a.anchor, {q, {pos.x, pos.y + c.heightM, pos.z}});
-                l.size = {c.widthM, c.widthM * float(c.height) / float(c.width)};
-                quads.push_back(l);
-                layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads.back()));
-            } else {
-                XrCompositionLayerCylinderKHR l{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
-                l.next = next;
-                l.space = a.localSpace;
-                l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-                l.subImage = sub;
-                // The user sits at the cylinder's centre, so the screen is radiusM away.
-                l.pose = composePose(a.anchor, {q, {0, c.heightM, 0}});
-                l.radius = c.radiusM;
-                l.centralAngle = c.widthM / c.radiusM;
-                l.aspectRatio = float(c.width) / float(c.height);
-                cylinders.push_back(l);
-                layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&cylinders.back()));
-            }
-        }
-    }
-
-    XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
-    ei.displayTime = fs.predictedDisplayTime;
-    ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    ei.layerCount = uint32_t(layers.size());
-    ei.layers = layers.data();
-    xrEndFrame(a.session, &ei);
-
-    a.framesThisSecond++;
-    collectSensors(a, fs.predictedDisplayTime);
-    sendStats(a);
-}
+#include "frame.inc"
 
 void pollXrEvents(App& a) {
     XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};

@@ -1,0 +1,576 @@
+// ---------------------------------------------------------------- frame
+// Included into main.cpp's anonymous namespace: per-frame input, interaction, UI drawing and layer submission.
+
+XrPosef composePose(const XrPosef& parent, const XrPosef& child) {
+    XrVector3f p = rotate(parent.orientation, child.position);
+    return {quatMul(parent.orientation, child.orientation),
+            {parent.position.x + p.x, parent.position.y + p.y, parent.position.z + p.z}};
+}
+
+XrVector3f toAnchor(const App& a, XrVector3f world) {
+    return rotate(conj(a.anchor.orientation), sub(world, a.anchor.position));
+}
+
+void sendControl(App& a, const std::string& json) { a.conn.sendText(qvd::MsgType::Control, json); }
+
+// ---- geometry / hit testing
+
+struct ScreenGeom {
+    bool curved = false;
+    XrPosef pose{};
+    float w = 0, h = 0, radius = 0, angle = 0;
+    XrVector3f centerPoint() const {
+        return curved ? add(pose.position, rotate(pose.orientation, {0, 0, -radius})) : pose.position;
+    }
+};
+
+ScreenGeom geometry(const App& a, const DisplayConfig& c) {
+    XrQuaternionf q = quatMul(quatAxis(0, 1, 0, c.yawDeg * kDeg), quatAxis(1, 0, 0, c.pitchDeg * kDeg));
+    ScreenGeom g;
+    g.curved = c.shape != "flat";
+    g.w = c.widthM;
+    g.h = c.widthM * float(c.height) / float(c.width);
+    if (!g.curved) {
+        XrVector3f pos = rotate(q, {0, 0, -c.distanceM});
+        g.pose = composePose(a.anchor, {q, {pos.x, pos.y + c.heightM, pos.z}});
+    } else {
+        // The user sits at the cylinder's centre, so the screen is radiusM away.
+        g.pose = composePose(a.anchor, {q, {0, c.heightM, 0}});
+        g.radius = c.radiusM;
+        g.angle = c.widthM / c.radiusM;
+    }
+    return g;
+}
+
+/// Ray against a screen/quad. Returns the distance along the ray (or -1) and u,v in [0,1] with v=0 at the top.
+float hitGeom(const ScreenGeom& g, XrVector3f o, XrVector3f d, float& u, float& v) {
+    XrQuaternionf qi = conj(g.pose.orientation);
+    XrVector3f lo = rotate(qi, sub(o, g.pose.position)), ld = rotate(qi, d);
+    if (!g.curved) {
+        if (std::fabs(ld.z) < 1e-5f) return -1;
+        float t = -lo.z / ld.z;
+        if (t <= 0) return -1;
+        XrVector3f p = add(lo, mul(ld, t));
+        u = p.x / g.w + 0.5f;
+        v = 0.5f - p.y / g.h;
+        return (u >= 0 && u <= 1 && v >= 0 && v <= 1) ? t : -1;
+    }
+    // Cylinder x^2 + z^2 = r^2 around local Y; the controller is inside it, so take the far root.
+    float A = ld.x * ld.x + ld.z * ld.z, B = 2 * (lo.x * ld.x + lo.z * ld.z), C = lo.x * lo.x + lo.z * lo.z - g.radius * g.radius;
+    float disc = B * B - 4 * A * C;
+    if (A < 1e-6f || disc < 0) return -1;
+    float t = (-B + std::sqrt(disc)) / (2 * A);
+    if (t <= 0) return -1;
+    XrVector3f p = add(lo, mul(ld, t));
+    u = std::atan2(p.x, -p.z) / g.angle + 0.5f;
+    v = 0.5f - p.y / g.h;
+    return (u >= 0 && u <= 1 && v >= 0 && v <= 1) ? t : -1;
+}
+
+ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
+    ScreenGeom g;
+    g.pose = pose;
+    g.w = w;
+    g.h = h;
+    return g;
+}
+
+constexpr float kPanelW = 0.62f;
+constexpr int kPanelPxW = 1024, kPanelPxH = 940;
+constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
+constexpr float kGearSize = 0.11f;
+constexpr float kEdgeM = 0.05f;  // grab band around each screen
+const uint32_t kAccent = ui::rgba(90, 169, 255);
+
+XrPosef gearPose(const App& a) {
+    XrVector3f local{0, -0.45f, -0.9f};
+    XrVector3f pos = add(a.anchor.position, rotate(a.anchor.orientation, local));
+    return {faceTowards(pos, a.anchor.position), pos};
+}
+
+// ---- input
+
+void syncInput(App& a, XrTime t) {
+    XrActiveActionSet active{a.actionSet, XR_NULL_PATH};
+    XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
+    sync.countActiveActionSets = 1;
+    sync.activeActionSets = &active;
+    if (XR_FAILED(xrSyncActions(a.session, &sync))) return;
+
+    auto getBool = [&](XrAction act, XrPath sub, bool& changedOn) {
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = act;
+        gi.subactionPath = sub;
+        XrActionStateBoolean st{XR_TYPE_ACTION_STATE_BOOLEAN};
+        if (XR_FAILED(xrGetActionStateBoolean(a.session, &gi, &st))) { changedOn = false; return false; }
+        changedOn = st.changedSinceLastSync && st.currentState;
+        return bool(st.currentState);
+    };
+    bool on;
+    getBool(a.recenterAction, XR_NULL_PATH, on);
+    if (on) a.recenterRequested = true;
+    getBool(a.menuAction, XR_NULL_PATH, a.menuPressed);
+
+    for (int i = 0; i < 2; i++) {
+        auto& h = a.hands[i];
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        h.active = a.aimSpaces[i] && XR_SUCCEEDED(xrLocateSpace(a.aimSpaces[i], a.localSpace, t, &loc)) &&
+                   (loc.locationFlags & need) == need;
+        if (h.active) {
+            h.origin = loc.pose.position;
+            h.dir = normalize(rotate(loc.pose.orientation, {0, 0, -1}));
+        }
+        h.select = getBool(a.selectAction, a.handPaths[i], h.selectPressed);
+        h.grab = getBool(a.grabAction, a.handPaths[i], h.grabPressed);
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = a.stickAction;
+        gi.subactionPath = a.handPaths[i];
+        XrActionStateVector2f st{XR_TYPE_ACTION_STATE_VECTOR2F};
+        h.stickY = XR_SUCCEEDED(xrGetActionStateVector2f(a.session, &gi, &st)) && st.isActive ? st.currentState.y : 0;
+    }
+}
+
+/// Re-anchor the layout in front of the user: head position, heading only (ignore pitch/roll).
+void updateAnchor(App& a, XrTime t) {
+    if (!a.recenterRequested && a.anchorValid) return;
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(xrLocateSpace(a.viewSpace, a.localSpace, t, &loc))) return;
+    const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+    if ((loc.locationFlags & need) != need) return;  // headset not worn / tracking lost: try again next frame
+    XrVector3f fwd = rotate(loc.pose.orientation, {0, 0, -1});
+    float yaw = std::atan2(-fwd.x, -fwd.z);
+    a.anchor = {quatAxis(0, 1, 0, yaw), loc.pose.position};
+    a.anchorValid = true;
+    a.recenterRequested = false;
+    LOGI("recentered: yaw %.1f deg", yaw / kDeg);
+}
+
+bool headPose(App& a, XrTime t, XrPosef& out) {
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(xrLocateSpace(a.viewSpace, a.localSpace, t, &loc)) ||
+        !(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) return false;
+    out = loc.pose;
+    return true;
+}
+
+// ---- settings panel
+
+struct Res { int w, h; const char* label; };
+const Res kResolutions[] = {{1920, 1080, "1080p"}, {2560, 1440, "1440p"}, {3200, 1800, "1800p"}, {3840, 2160, "4K"},
+                            {2560, 1080, "UW 1080"}, {3440, 1440, "UW 1440"}, {1440, 2560, "縦 1440"}};
+constexpr int kResCount = int(sizeof(kResolutions) / sizeof(kResolutions[0]));
+
+int resIndex(const DisplayConfig& d) {
+    for (int i = 0; i < kResCount; i++) if (kResolutions[i].w == d.width && kResolutions[i].h == d.height) return i;
+    return 1;
+}
+
+void openPanel(App& a, XrTime t) {
+    XrPosef head;
+    if (!headPose(a, t, head)) return;
+    XrVector3f fwd = rotate(head.orientation, {0, 0, -1});
+    fwd.y = 0;
+    fwd = normalize(fwd);
+    XrVector3f pos = add(add(head.position, mul(fwd, 0.7f)), {0, -0.12f, 0});
+    a.panelPose = {faceTowards(pos, head.position), pos};
+    a.panelOpen = true;
+    a.panel.dirty = true;
+}
+
+void drawPanel(App& a) {
+    ui::Canvas& c = a.panel.canvas;
+    ui::Font& f = a.font;
+    const uint32_t bg = ui::rgba(24, 27, 34, 245), btn = ui::rgba(46, 52, 64), btnHover = ui::rgba(70, 80, 98),
+                   text = ui::rgba(230, 232, 238), dim = ui::rgba(138, 146, 163), sel = kAccent, danger = ui::rgba(120, 50, 55);
+    c.clear(0);
+    c.roundRect({0, 0, kPanelPxW, kPanelPxH}, 28, bg);
+    a.panelButtons.clear();
+
+    auto button = [&](ui::Rect r, const std::string& label, uint32_t color, std::function<void()> act, bool enabled = true) {
+        int idx = int(a.panelButtons.size());
+        uint32_t col = !enabled ? ui::rgba(36, 40, 48) : (idx == a.panelHover ? (color == btn ? btnHover : color) : color);
+        c.roundRect(r, 12, col);
+        int tw = f.measure(label, 30);
+        f.draw(c, r.x + (r.w - tw) / 2, r.y + (r.h - 38) / 2, label, 30, enabled ? text : dim);
+        a.panelButtons.push_back({r, std::move(act), enabled});
+    };
+
+    f.draw(c, 40, 30, "設定", 44, text);
+    button({kPanelPxW - 100, 24, 64, 56}, "×", btn, [&a] { a.panelOpen = false; });
+
+    const auto& cfg = a.uiConfig;
+    int y = 110;
+    const int n = int(cfg.displays.size());
+    for (int i = 0; i < n; i++) {
+        const DisplayConfig d = cfg.displays[size_t(i)];
+        f.draw(c, 40, y + 10, "画面 " + std::to_string(i + 1), 32, text);
+        int ri = resIndex(d);
+        auto setRes = [&a, i](int idx) {
+            const Res& r = kResolutions[(idx + kResCount) % kResCount];
+            sendControl(a, "{\"op\":\"resolution\",\"id\":" + std::to_string(i) + ",\"width\":" + std::to_string(r.w) +
+                               ",\"height\":" + std::to_string(r.h) + "}");
+        };
+        button({170, y, 56, 60}, "◀", btn, [=] { setRes(ri - 1); });
+        char label[64];
+        snprintf(label, sizeof(label), "%s %dx%d", kResolutions[ri].label, d.width, d.height);
+        int lw = f.measure(label, 28);
+        f.draw(c, 236 + (300 - lw) / 2, y + 12, label, 28, text);
+        button({546, y, 56, 60}, "▶", btn, [=] { setRes(ri + 1); });
+        bool flat = d.shape == "flat";
+        button({620, y, 170, 60}, flat ? "平面" : "湾曲", btn, [&a, i, flat] {
+            sendControl(a, "{\"op\":\"shape\",\"id\":" + std::to_string(i) + ",\"shape\":\"" + (flat ? "curved" : "flat") + "\"}");
+        });
+        button({808, y, 176, 60}, "削除", danger, [&a, i] {
+            sendControl(a, "{\"op\":\"remove\",\"id\":" + std::to_string(i) + "}");
+        }, n > 1);
+        y += 84;
+    }
+    button({40, y, 944, 64}, "＋ 画面を追加", btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); }, n < qvd::kMaxDisplays);
+    y += 110;
+
+    bool questAudio = cfg.audioOutput == "quest";
+    f.draw(c, 40, y + 12, "音声", 32, text);
+    button({200, y, 380, 64}, "Macのスピーカー", questAudio ? btn : sel, [&a] { sendControl(a, "{\"op\":\"audio\",\"output\":\"mac\"}"); });
+    button({604, y, 380, 64}, "Quest", questAudio ? sel : btn, [&a] { sendControl(a, "{\"op\":\"audio\",\"output\":\"quest\"}"); });
+    y += 90;
+
+    f.draw(c, 40, y + 12, "背景", 32, text);
+    button({200, y, 380, 64}, "パススルー", cfg.passthrough ? sel : btn, [&a] { sendControl(a, "{\"op\":\"background\",\"value\":\"passthrough\"}"); });
+    button({604, y, 380, 64}, "暗い部屋", cfg.passthrough ? btn : sel, [&a] { sendControl(a, "{\"op\":\"background\",\"value\":\"dark\"}"); });
+    y += 100;
+
+    button({40, y, 944, 64}, "画面を正面に戻す", btn, [&a] { a.recenterRequested = true; });
+    y += 84;
+    f.draw(c, 40, y, "画面の端をトリガーで掴むと移動、掴んだままスティック上下で前後。", 24, dim);
+    a.panel.dirty = true;
+}
+
+void drawStaticOverlays(App& a) {
+    // gear button
+    {
+        ui::Canvas& c = a.gear.canvas;
+        c.clear(0);
+        c.circle(96, 96, 92, ui::rgba(24, 27, 34, 235));
+        int tw = a.font.measure("設定", 46);
+        a.font.draw(c, 96 - tw / 2, 70, "設定", 46, ui::rgba(230, 232, 238));
+        a.gear.dirty = true;
+    }
+    // cursor dot
+    {
+        ui::Canvas& c = a.cursor.canvas;
+        c.clear(0);
+        c.circle(32, 32, 30, ui::rgba(20, 20, 24, 200));
+        c.circle(32, 32, 22, ui::rgba(255, 255, 255));
+        a.cursor.dirty = true;
+    }
+    // laser: bright near the hand, fading out towards the far end (top row = far)
+    {
+        ui::Canvas& c = a.laser.canvas;
+        for (int y = 0; y < c.height(); y++) {
+            uint8_t alpha = uint8_t(40 + 160 * y / c.height());
+            c.fill({0, y, c.width(), 1}, ui::rgba(200, 225, 255, alpha));
+        }
+        a.laser.dirty = true;
+    }
+    // grab highlight: a solid accent sheet drawn just behind the screen, visible as a rim
+    a.highlight.canvas.clear(ui::rgba(90, 169, 255, 230));
+    a.highlight.dirty = true;
+}
+
+bool initOverlays(App& a) {
+    if (!a.font.loaded()) a.font.load("/system/fonts/NotoSansCJK-Regular.ttc");
+    auto mk = [&](ui::Overlay& o, int w, int h) { return o.create(a.session, a.xrCreateSwapchainAndroidSurfaceKHR, a.env, w, h); };
+    if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, 192, 192) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
+        !mk(a.highlight, 8, 8)) {
+        return false;
+    }
+    drawStaticOverlays(a);
+    return true;
+}
+
+// ---- interaction
+
+void updateInteraction(App& a, XrTime t) {
+    float dt = a.lastFrameTime ? float(t - a.lastFrameTime) * 1e-9f : 0.f;
+    a.lastFrameTime = t;
+    if (dt > 0.1f) dt = 0.1f;
+
+    // Hit test each controller ray against UI and screens (nearest wins).
+    int hover = -1;
+    for (auto& h : a.hands) {
+        h.target = App::HandInput::None;
+        h.screen = -1;
+        h.onEdge = false;
+        if (!h.active) continue;
+        float best = 1e9f, u, v;
+        auto consider = [&](App::HandInput::Target tgt, const ScreenGeom& g, int screen) {
+            float d = hitGeom(g, h.origin, h.dir, u, v);
+            if (d > 0 && d < best) {
+                best = d;
+                h.target = tgt;
+                h.screen = screen;
+                h.u = u;
+                h.v = v;
+                h.hitDist = d;
+                h.hitPoint = add(h.origin, mul(h.dir, d));
+                h.onEdge = tgt == App::HandInput::Screen &&
+                           (u * g.w < kEdgeM || (1 - u) * g.w < kEdgeM || v * g.h < kEdgeM || (1 - v) * g.h < kEdgeM);
+            }
+        };
+        if (a.panelOpen) consider(App::HandInput::Panel, quadGeom(a.panelPose, kPanelW, kPanelH), -1);
+        consider(App::HandInput::Gear, quadGeom(gearPose(a), kGearSize, kGearSize), -1);
+        for (size_t i = 0; i < a.screens.size(); i++) {
+            const DisplayConfig& c = a.grab.screenId == a.screens[i].cfg.id ? a.grab.cfg : a.screens[i].cfg;
+            consider(App::HandInput::Screen, geometry(a, c), int(i));
+        }
+        if (h.target == App::HandInput::Panel) {
+            int px = int(h.u * kPanelPxW), py = int(h.v * kPanelPxH);
+            for (size_t b = 0; b < a.panelButtons.size(); b++)
+                if (a.panelButtons[b].enabled && a.panelButtons[b].r.contains(px, py)) hover = int(b);
+        }
+    }
+    if (hover != a.panelHover) {
+        a.panelHover = hover;
+        if (a.panelOpen) drawPanel(a);
+    }
+
+    if (a.menuPressed) {
+        if (a.panelOpen) a.panelOpen = false;
+        else openPanel(a, t);
+    }
+
+    // Dragging a screen
+    if (a.grab.hand >= 0) {
+        auto& h = a.hands[a.grab.hand];
+        if (!h.active || (!h.select && !h.grab)) {
+            // Release: commit the layout to the host (it saves it and echoes the config back).
+            const DisplayConfig& c = a.grab.cfg;
+            char buf[256];
+            snprintf(buf, sizeof(buf),
+                     "{\"op\":\"layout\",\"id\":%d,\"yawDeg\":%.2f,\"pitchDeg\":%.2f,\"distanceM\":%.3f,\"radiusM\":%.3f,\"heightM\":0}",
+                     c.id, c.yawDeg, c.pitchDeg, c.distanceM, c.radiusM);
+            sendControl(a, buf);
+            for (auto& s : a.screens) if (s.cfg.id == c.id) s.cfg = c;
+            a.grab = App::Grab{};
+        } else {
+            a.grab.dist = std::clamp(a.grab.dist + h.stickY * 1.5f * dt, 0.25f, 6.0f);
+            XrVector3f v = toAnchor(a, add(h.origin, mul(h.dir, a.grab.dist)));
+            float d = std::max(0.3f, length(v));
+            float yaw = std::atan2(-v.x, -v.z) - a.grab.offYaw;
+            float pitch = std::asin(std::clamp(v.y / d, -1.f, 1.f)) - a.grab.offPitch;
+            a.grab.cfg.yawDeg = yaw / kDeg;
+            a.grab.cfg.pitchDeg = pitch / kDeg;
+            a.grab.cfg.distanceM = d;
+            a.grab.cfg.radiusM = d;
+        }
+        return;
+    }
+
+    for (int i = 0; i < 2; i++) {
+        auto& h = a.hands[i];
+        bool startGrab = h.target == App::HandInput::Screen && ((h.selectPressed && h.onEdge) || h.grabPressed);
+        if (startGrab) {
+            const Screen& s = a.screens[size_t(h.screen)];
+            ScreenGeom g = geometry(a, s.cfg);
+            XrVector3f hp = toAnchor(a, h.hitPoint), cp = toAnchor(a, g.centerPoint());
+            float hd = length(hp), cd = length(cp);
+            float hy = std::atan2(-hp.x, -hp.z), hpit = std::asin(std::clamp(hp.y / hd, -1.f, 1.f));
+            float cy = std::atan2(-cp.x, -cp.z), cpit = std::asin(std::clamp(cp.y / cd, -1.f, 1.f));
+            a.grab.hand = i;
+            a.grab.screenId = s.cfg.id;
+            a.grab.dist = h.hitDist;
+            a.grab.offYaw = hy - cy;
+            a.grab.offPitch = hpit - cpit;
+            a.grab.cfg = s.cfg;
+            // Express the layout as yaw/pitch/distance around the head; height folds into pitch.
+            a.grab.cfg.yawDeg = cy / kDeg;
+            a.grab.cfg.pitchDeg = cpit / kDeg;
+            a.grab.cfg.heightM = 0;
+            a.grab.cfg.distanceM = cd;
+            a.grab.cfg.radiusM = cd;
+            return;
+        }
+        if (h.selectPressed && h.target == App::HandInput::Gear) {
+            if (a.panelOpen) a.panelOpen = false;
+            else openPanel(a, t);
+            return;
+        }
+        if (h.selectPressed && h.target == App::HandInput::Panel && a.panelHover >= 0) {
+            auto act = a.panelButtons[size_t(a.panelHover)].action;
+            if (act) act();
+            if (a.panelOpen) drawPanel(a);
+            return;
+        }
+    }
+}
+
+// ---- layers
+
+struct LayerList {
+    std::vector<XrCompositionLayerBaseHeader*> layers;
+    std::vector<XrCompositionLayerQuad> quads;
+    std::vector<XrCompositionLayerCylinderKHR> cylinders;
+    std::vector<XrCompositionLayerSettingsFB> settings;
+    std::vector<XrCompositionLayerImageLayoutFB> layouts;
+    LayerList() {
+        // Pointers into these vectors are handed to xrEndFrame, so they must never reallocate.
+        quads.reserve(16);
+        cylinders.reserve(16);
+        settings.reserve(16);
+        layouts.reserve(32);
+    }
+};
+
+const void* layerChain(App& a, LayerList& L, bool sharpen) {
+    const void* next = nullptr;
+    if (a.has(XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME)) {
+        // Our surfaces are written top row first; the compositor samples GL-style (bottom row first).
+        XrCompositionLayerImageLayoutFB il{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
+        il.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
+        L.layouts.push_back(il);
+        next = &L.layouts.back();
+    }
+    if (sharpen && a.has(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME)) {
+        // Compositor-side supersampling + sharpening makes small text noticeably crisper.
+        XrCompositionLayerSettingsFB st{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+        st.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB | XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
+        st.next = const_cast<void*>(next);
+        L.settings.push_back(st);
+        next = &L.settings.back();
+    }
+    return next;
+}
+
+void pushQuad(App& a, LayerList& L, XrSwapchain sc, int pw, int ph, const XrPosef& pose, float w, float h, bool alpha, bool sharpen) {
+    XrCompositionLayerQuad l{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    l.next = layerChain(a, L, sharpen);
+    l.layerFlags = alpha ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
+    l.space = a.localSpace;
+    l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    l.subImage.swapchain = sc;
+    l.subImage.imageRect = {{0, 0}, {pw, ph}};
+    l.pose = pose;
+    l.size = {w, h};
+    L.quads.push_back(l);
+    L.layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&L.quads.back()));
+}
+
+void pushGeom(App& a, LayerList& L, XrSwapchain sc, int pw, int ph, const ScreenGeom& g, bool alpha, bool sharpen) {
+    if (!g.curved) {
+        pushQuad(a, L, sc, pw, ph, g.pose, g.w, g.h, alpha, sharpen);
+        return;
+    }
+    XrCompositionLayerCylinderKHR l{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
+    l.next = layerChain(a, L, sharpen);
+    l.layerFlags = alpha ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
+    l.space = a.localSpace;
+    l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    l.subImage.swapchain = sc;
+    l.subImage.imageRect = {{0, 0}, {pw, ph}};
+    l.pose = g.pose;
+    l.radius = g.radius;
+    l.centralAngle = g.angle;
+    l.aspectRatio = g.w / g.h;
+    L.cylinders.push_back(l);
+    L.layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&L.cylinders.back()));
+}
+
+void renderFrame(App& a) {
+    XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState fs{XR_TYPE_FRAME_STATE};
+    if (XR_FAILED(xrWaitFrame(a.session, &wi, &fs))) return;
+    XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
+    xrBeginFrame(a.session, &bi);
+    const XrTime t = fs.predictedDisplayTime;
+
+    {
+        std::optional<AppConfig> c;
+        {
+            std::lock_guard<std::mutex> lock(a.configMutex);
+            c.swap(a.pendingConfig);
+        }
+        if (c) {
+            applyConfig(a, *c);
+            if (a.panelOpen) drawPanel(a);
+        }
+    }
+    if (!a.overlaysReady) a.overlaysReady = initOverlays(a);
+    syncInput(a, t);
+    updateAnchor(a, t);
+    if (a.overlaysReady) updateInteraction(a, t);
+
+    LayerList L;
+    XrCompositionLayerPassthroughFB pt{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
+    if (fs.shouldRender) {
+        if (a.passthroughOn && a.passthroughLayer) {
+            pt.layerHandle = a.passthroughLayer;
+            L.layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&pt));
+        }
+
+        // Highlight rim behind the screen that is hovered on its edge or being dragged.
+        int hl = -1;
+        for (auto& h : a.hands) if (h.target == App::HandInput::Screen && h.onEdge) hl = a.screens[size_t(h.screen)].cfg.id;
+        if (a.grab.hand >= 0) hl = a.grab.screenId;
+
+        for (auto& s : a.screens) {
+            if (!s.swapchain) continue;
+            const DisplayConfig& c = a.grab.screenId == s.cfg.id ? a.grab.cfg : s.cfg;
+            ScreenGeom g = geometry(a, c);
+            if (a.overlaysReady && s.cfg.id == hl) {
+                ScreenGeom r = g;
+                const float rim = 0.015f;
+                if (g.curved) {
+                    r.radius = g.radius + 0.01f;
+                    r.angle = (g.w + 2 * rim) / r.radius;
+                } else {
+                    r.pose.position = add(g.pose.position, rotate(g.pose.orientation, {0, 0, -0.01f}));
+                }
+                r.w = g.w + 2 * rim;
+                r.h = g.h + 2 * rim;
+                pushGeom(a, L, a.highlight.swapchain(), 8, 8, r, true, false);
+            }
+            pushGeom(a, L, s.swapchain, c.width, c.height, g, false, true);
+        }
+
+        if (a.overlaysReady) {
+            a.gear.upload();
+            a.panel.upload();
+            a.cursor.upload();
+            a.laser.upload();
+            a.highlight.upload();
+            pushQuad(a, L, a.gear.swapchain(), 192, 192, gearPose(a), kGearSize, kGearSize, true, false);
+            if (a.panelOpen) pushQuad(a, L, a.panel.swapchain(), kPanelPxW, kPanelPxH, a.panelPose, kPanelW, kPanelH, true, true);
+
+            XrPosef head;
+            bool haveHead = headPose(a, t, head);
+            for (auto& h : a.hands) {
+                if (!h.active || !haveHead) continue;
+                float len = h.target != App::HandInput::None ? h.hitDist : 1.5f;
+                XrVector3f mid = add(h.origin, mul(h.dir, len / 2));
+                XrVector3f y = h.dir;
+                XrVector3f zc = sub(head.position, mid);
+                XrVector3f z = normalize(sub(zc, mul(y, dot(zc, y))));
+                XrVector3f x = cross(y, z);
+                pushQuad(a, L, a.laser.swapchain(), 8, 256, {quatFromAxes(x, y, z), mid}, 0.003f, len, true, false);
+                if (h.target != App::HandInput::None) {
+                    XrVector3f p = add(h.hitPoint, mul(h.dir, -0.004f));
+                    float size = h.onEdge ? 0.02f : 0.012f;
+                    pushQuad(a, L, a.cursor.swapchain(), 64, 64, {faceTowards(p, h.origin), p}, size, size, true, false);
+                }
+            }
+        }
+    }
+
+    XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
+    ei.displayTime = t;
+    ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    ei.layerCount = uint32_t(L.layers.size());
+    ei.layers = L.layers.data();
+    XrResult er = xrEndFrame(a.session, &ei);
+    if (XR_FAILED(er)) LOGE("xrEndFrame failed %d (%u layers)", er, ei.layerCount);
+
+    a.framesThisSecond++;
+    collectSensors(a, t);
+    sendStats(a);
+}

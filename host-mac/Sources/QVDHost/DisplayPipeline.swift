@@ -3,7 +3,8 @@ import Foundation
 
 /// virtual display -> ScreenCaptureKit -> HW encoder -> server, for one screen.
 final class DisplayPipeline {
-    let config: DisplayConfig
+    /// `id` may change when an earlier display is removed (the pipeline keeps running).
+    private(set) var config: DisplayConfig
     let stats = DisplayStats()
     private weak var server: QVDServer?
     private var virtualDisplay: VirtualDisplay?
@@ -66,6 +67,8 @@ final class DisplayPipeline {
             testPattern = nil
         }
     }
+
+    func update(layoutFrom c: DisplayConfig) { config = c }
 
     func stop() {
         testPattern = nil
