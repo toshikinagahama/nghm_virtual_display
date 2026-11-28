@@ -8,6 +8,8 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "QVD", __VA_ARGS__)
 
@@ -85,6 +87,16 @@ void Connection::run() {
         if (onConnect_) onConnect_(false);
         if (running_) std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
+}
+
+void Connection::remoteLog(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    __android_log_print(ANDROID_LOG_WARN, "QVD", "%s", buf);
+    sendText(qvd::MsgType::Log, buf);
 }
 
 bool Connection::send(qvd::MsgType type, uint8_t channel, const void* data, size_t len) {

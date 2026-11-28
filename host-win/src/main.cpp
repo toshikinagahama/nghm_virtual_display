@@ -46,7 +46,14 @@ public:
         }
 
         server_.onConnect = [this] { onConnect(); };
-        server_.onDisconnect = [this] { std::lock_guard<std::recursive_mutex> l(mutex_); hello_ = json::Value{}; clientStats_ = json::Value{}; updateAudio(); updateBlank(); };
+        server_.onDisconnect = [this] {
+            std::lock_guard<std::recursive_mutex> l(mutex_);
+            hello_ = json::Value{};
+            clientStats_ = json::Value{};
+            questShowing_ = false;
+            updateAudio();
+            updateBlank();
+        };
         server_.onMessage = [this](qvd::MsgType t, uint8_t ch, const std::vector<uint8_t>& p) { onMessage(t, ch, p); };
         if (!server_.start(port)) return false;
         if (dashPort) {
@@ -186,8 +193,10 @@ private:
         }
     }
 
+    /// Only black out the PC once the Quest has really shown a frame, so a failure never leaves the
+    /// user with no picture anywhere.
     void updateBlank() {
-        if (config_.mode == "mirror" && server_.connected()) ScreenBlanker::blank();
+        if (config_.mode == "mirror" && server_.connected() && questShowing_) ScreenBlanker::blank();
         else ScreenBlanker::restore();
     }
 
@@ -211,6 +220,11 @@ private:
                     s.latencyUs += now - cap;
                     s.latencyMaxUs = std::max<uint64_t>(s.latencyMaxUs, now - cap);
                     s.decodeUs += dec;
+                }
+                if (!questShowing_) {
+                    questShowing_ = true;
+                    qlog("Quest is showing display %u (first frame acknowledged)", ch);
+                    updateBlank();
                 }
                 break;
             }
@@ -385,6 +399,25 @@ private:
             snap.obj["platform"] = str("windows");
             sensorCount_ = 0;
             msg = write(snap);
+            // Every 5 s, a one-line health report per display for remote debugging via the log file.
+            if (++tickCount_ % 5 == 0 && server_.connected()) {
+                for (size_t i = 0; i < pipelines_.size(); i++) {
+                    if (!pipelines_[i]) { qlog("status #%zu: not running", i); continue; }
+                    const Value& d = displays.arr.size() > i ? displays.arr[i] : Value{};
+                    qlog("status #%zu: cap %.0f enc %.0f sent %.0f fps, drop %.0f, %.1f Mbps, lat %.0f ms | %s", i,
+                         d["captureFps"].number(), d["encodeFps"].number(), d["sendFps"].number(), d["dropped"].number(),
+                         d["mbps"].number(), d["latencyMs"].number(-1), pipelines_[i]->encoderDebug().c_str());
+                }
+                if (clientStats_.type == Value::Object) {
+                    std::string q;
+                    for (const auto& d : clientStats_["displays"].arr)
+                        q += " #" + std::to_string(int(d["id"].number())) + " recv " + std::to_string(int(d["recvFps"].number())) +
+                             " fps dec " + std::to_string(int(d["decodeMs"].number())) + " ms drop " + std::to_string(int(d["dropped"].number()));
+                    qlog("quest: %.0f fps,%s", clientStats_["fps"].number(), q.c_str());
+                } else {
+                    qlog("quest: no stats yet");
+                }
+            }
         }
         http_.broadcast(msg);
         uint64_t t = nowUs();
@@ -428,6 +461,8 @@ private:
     std::unique_ptr<LoopbackAudio> audio_;
     std::atomic<uint64_t> audioBytes_{0};
     json::Value hello_, clientStats_;
+    bool questShowing_ = false;
+    int tickCount_ = 0;
     int sensorCount_ = 0;
     std::thread ticker_;
 };

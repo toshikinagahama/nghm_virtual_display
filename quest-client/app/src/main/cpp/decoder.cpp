@@ -41,7 +41,7 @@ void Decoder::requestKeyframe() {
 AMediaCodec* Decoder::createCodec(const std::vector<uint8_t>& csd) {
     AMediaCodec* codec = AMediaCodec_createDecoderByType(mime_.c_str());
     if (!codec) {
-        LOGE("display %d: no decoder for %s", id_, mime_.c_str());
+        if (conn_) conn_->remoteLog("display %d: no decoder for %s", id_, mime_.c_str());
         return nullptr;
     }
     AMediaFormat* fmt = AMediaFormat_new();
@@ -61,11 +61,12 @@ AMediaCodec* Decoder::createCodec(const std::vector<uint8_t>& csd) {
     media_status_t st = AMediaCodec_configure(codec, fmt, window_, nullptr, 0);
     AMediaFormat_delete(fmt);
     if (st != AMEDIA_OK || AMediaCodec_start(codec) != AMEDIA_OK) {
-        LOGE("display %d: configure/start failed %d", id_, st);
+        if (conn_) conn_->remoteLog("display %d: decoder configure/start failed %d (%dx%d %s)", id_, st, width_, height_, mime_.c_str());
         AMediaCodec_delete(codec);
         return nullptr;
     }
     LOGI("display %d: decoder %s %dx%d started", id_, mime_.c_str(), width_, height_);
+    if (conn_) conn_->remoteLog("display %d: decoder %s %dx%d started", id_, mime_.c_str(), width_, height_);
     return codec;
 }
 
@@ -162,7 +163,7 @@ void Decoder::run() {
                 if (!haveFrame) {
                     AMediaCodec_queueInputBuffer(codec, size_t(idx), 0, 0, 0, 0);
                 } else if (!buf || cap < frame.data.size()) {
-                    LOGE("display %d: input buffer too small (%zu < %zu)", id_, cap, frame.data.size());
+                    if (conn_) conn_->remoteLog("display %d: input buffer too small (%zu < %zu)", id_, cap, frame.data.size());
                     AMediaCodec_queueInputBuffer(codec, size_t(idx), 0, 0, 0, 0);
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
@@ -196,6 +197,7 @@ void Decoder::run() {
             AMediaCodec_releaseOutputBuffer(codec, size_t(out), !config);
             if (config) continue;
             if (inFlight > 0) inFlight--;
+            if (!firstShown_) { firstShown_ = true; if (conn_) conn_->remoteLog("display %d: first frame shown", id_); }
             uint64_t captureUs = uint64_t(info.presentationTimeUs);
             uint32_t decodeUs = 0;
             auto it = inputTimeUs.find(captureUs);

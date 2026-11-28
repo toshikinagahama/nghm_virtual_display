@@ -25,6 +25,8 @@ public:
     bool sendText(qvd::MsgType type, const std::string& s) { return send(type, 0, s.data(), s.size()); }
 
     uint64_t bytesReceived() const { return bytesRx_.load(); }
+    /// Log locally and, when connected, to the PC host's log (that is what we see when debugging remotely).
+    void remoteLog(const char* fmt, ...);
 
 private:
     void run();

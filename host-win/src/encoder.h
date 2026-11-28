@@ -38,6 +38,13 @@ public:
     void requestKeyframe() { forceKey_ = true; }
     void shutdown();
     std::string name() const { return name_; }
+    /// Counters for the periodic log: events seen from the MFT and failures.
+    std::string debugState() const {
+        char b[160];
+        snprintf(b, sizeof(b), "needInput=%d inEvents=%d outEvents=%d inputs=%d outputs=%d errors=%d", needInput_.load(),
+                 inEvents_.load(), outEvents_.load(), inputs_.load(), outputs_.load(), errors_.load());
+        return b;
+    }
     bool isHevc() const { return hevc_; }
 
 private:
@@ -68,6 +75,7 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false}, forceKey_{true};
     std::atomic<int> needInput_{0};
+    std::atomic<int> inEvents_{0}, outEvents_{0}, inputs_{0}, outputs_{0}, errors_{0};
     std::mutex inputMutex_;
     std::mutex timesMutex_;
     std::vector<std::pair<uint64_t, uint64_t>> inputTimes_;  // captureUs -> submit time

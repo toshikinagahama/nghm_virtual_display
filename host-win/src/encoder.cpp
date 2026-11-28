@@ -189,18 +189,22 @@ bool MfEncoder::encode(ID3D11Texture2D* bgra, uint64_t captureUs) {
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
     ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
     Com<ID3D11VideoProcessorInputView> iv;
-    if (FAILED(vdev_->CreateVideoProcessorInputView(bgra, vpEnum_.get(), &ivd, iv.put()))) return false;
+    HRESULT vh = vdev_->CreateVideoProcessorInputView(bgra, vpEnum_.get(), &ivd, iv.put());
+    if (FAILED(vh)) { if (errors_++ < 5) qlog("encoder: input view %s", hr(vh).c_str()); return false; }
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
     ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
     Com<ID3D11VideoProcessorOutputView> ov;
-    if (FAILED(vdev_->CreateVideoProcessorOutputView(dst, vpEnum_.get(), &ovd, ov.put()))) return false;
+    vh = vdev_->CreateVideoProcessorOutputView(dst, vpEnum_.get(), &ovd, ov.put());
+    if (FAILED(vh)) { if (errors_++ < 5) qlog("encoder: output view %s", hr(vh).c_str()); return false; }
     D3D11_VIDEO_PROCESSOR_STREAM stream{};
     stream.Enable = TRUE;
     stream.pInputSurface = iv.get();
-    if (FAILED(vctx_->VideoProcessorBlt(vp_.get(), ov.get(), 0, 1, &stream))) return false;
+    vh = vctx_->VideoProcessorBlt(vp_.get(), ov.get(), 0, 1, &stream);
+    if (FAILED(vh)) { if (errors_++ < 5) qlog("encoder: BGRA->NV12 %s", hr(vh).c_str()); return false; }
 
     Com<IMFMediaBuffer> buf;
-    if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), dst, 0, FALSE, buf.put()))) return false;
+    vh = MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), dst, 0, FALSE, buf.put());
+    if (FAILED(vh)) { if (errors_++ < 5) qlog("encoder: surface buffer %s", hr(vh).c_str()); return false; }
     Com<IMFSample> sample;
     MFCreateSample(sample.put());
     sample->AddBuffer(buf.get());
@@ -213,7 +217,11 @@ bool MfEncoder::encode(ID3D11Texture2D* bgra, uint64_t captureUs) {
         if (inputTimes_.size() > 16) inputTimes_.erase(inputTimes_.begin());
     }
     HRESULT h = mft_->ProcessInput(inStream_, sample.get(), 0);
-    if (FAILED(h)) { qlog("encoder: ProcessInput %s", hr(h).c_str()); return false; }
+    if (FAILED(h)) {
+        if (errors_++ < 5) qlog("encoder: ProcessInput %s", hr(h).c_str());
+        return false;
+    }
+    if (inputs_++ == 0) qlog("encoder: first frame submitted");
     needInput_--;
     return true;
 }
@@ -224,9 +232,20 @@ void MfEncoder::eventLoop() {
         if (FAILED(events_->GetEvent(0, ev.put()))) break;
         MediaEventType type;
         ev->GetType(&type);
-        if (type == METransformNeedInput) needInput_++;
-        else if (type == METransformHaveOutput) drainOutput();
-        else if (type == METransformDrainComplete) break;
+        if (type == METransformNeedInput) {
+            if (inEvents_++ == 0) qlog("encoder: first NeedInput event");
+            needInput_++;
+        } else if (type == METransformHaveOutput) {
+            if (outEvents_++ == 0) qlog("encoder: first HaveOutput event");
+            drainOutput();
+        } else if (type == METransformDrainComplete) {
+            break;
+        } else {
+            HRESULT st = S_OK;
+            ev->GetStatus(&st);
+            qlog("encoder: event %lu status %s", (unsigned long)type, hr(st).c_str());
+            if (FAILED(st)) errors_++;
+        }
     }
 }
 
@@ -254,7 +273,11 @@ void MfEncoder::drainOutput() {
     }
     Com<IMFSample> sample(ob.pSample != own.get() ? ob.pSample : nullptr);  // takes ownership if MFT allocated it
     if (sample.get() == nullptr && own) { sample = own; }
-    if (FAILED(h) || !sample) return;
+    if (FAILED(h) || !sample) {
+        if (FAILED(h) && errors_++ < 5) qlog("encoder: ProcessOutput %s", hr(h).c_str());
+        return;
+    }
+    if (outputs_++ == 0) qlog("encoder: first encoded frame");
 
     Com<IMFMediaBuffer> buf;
     if (FAILED(sample->ConvertToContiguousBuffer(buf.put()))) return;

@@ -619,7 +619,7 @@ bool createScreen(App& a, Screen& s, const DisplayConfig& cfg) {
     jobject surface = nullptr;
     XrResult r = a.xrCreateSwapchainAndroidSurfaceKHR(a.session, &sci, &s.swapchain, &surface);
     if (XR_FAILED(r) || !surface) {
-        LOGE("display %d: surface swapchain failed %d", cfg.id, r);
+        a.conn.remoteLog("display %d: surface swapchain %dx%d failed %d", cfg.id, cfg.width, cfg.height, r);
         return false;
     }
     s.surface = a.env->NewGlobalRef(surface);

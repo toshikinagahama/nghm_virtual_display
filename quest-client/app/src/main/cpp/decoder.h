@@ -58,6 +58,7 @@ private:
     bool csdChanged_ = false;
     std::deque<Frame> pending_;
     bool waitingForKeyframe_ = true;
+    bool firstShown_ = false;
     DecoderStats stats_;
     std::atomic<bool> running_{true};
     std::thread thread_;

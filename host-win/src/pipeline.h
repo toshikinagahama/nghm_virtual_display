@@ -38,6 +38,7 @@ public:
     int height() const { return capture_.height() ? capture_.height() : cfg_.height; }
     std::string deviceName() const { return narrow(device_); }
     std::string encoderName() const { return encoder_ ? encoder_->name() : ""; }
+    std::string encoderDebug() const { return encoder_ ? encoder_->debugState() : "no encoder"; }
     DisplayStats stats;
 
 private:
