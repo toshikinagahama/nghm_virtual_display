@@ -21,6 +21,7 @@ enum class MsgType : uint8_t {
     Pong = 0x05,
     KeyframeReq = 0x06,
     Log = 0x07,
+    Recenter = 0x08,
     VideoCodec = 0x10,
     VideoFrame = 0x11,
     FrameAck = 0x12,

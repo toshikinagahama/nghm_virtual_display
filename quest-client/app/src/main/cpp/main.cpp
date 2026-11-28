@@ -154,6 +154,7 @@ struct App {
     XrActionSet actionSet = XR_NULL_HANDLE;
     XrAction gripPose = XR_NULL_HANDLE;
     XrAction gazePose = XR_NULL_HANDLE;
+    XrAction recenterAction = XR_NULL_HANDLE;  // thumbstick click on either controller
     XrPath handPaths[2]{};
     XrSpace gripSpaces[2]{};
     XrSpace gazeSpace = XR_NULL_HANDLE;
@@ -162,6 +163,12 @@ struct App {
     PFN_xrCreateHandTrackerEXT xrCreateHandTrackerEXT = nullptr;
     PFN_xrLocateHandJointsEXT xrLocateHandJointsEXT = nullptr;
     XrVector3f lastHeadVel{};
+
+    // Screens are laid out relative to this pose: the head's position and heading (yaw only)
+    // captured when the user puts the headset on or asks to recenter.
+    XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};
+    bool anchorValid = false;
+    std::atomic<bool> recenterRequested{true};
     XrTime lastHeadVelTime = 0;
 
     float refreshHz = 72;
@@ -335,13 +342,21 @@ bool initInput(App& a) {
     aci.subactionPaths = a.handPaths;
     XR_CHECK(xrCreateAction(a.actionSet, &aci, &a.gripPose));
 
+    XrActionCreateInfo rci{XR_TYPE_ACTION_CREATE_INFO};
+    rci.actionType = XR_ACTION_TYPE_BOOLEAN_INPUT;
+    strcpy(rci.actionName, "recenter");
+    strcpy(rci.localizedActionName, "Recenter screens");
+    XR_CHECK(xrCreateAction(a.actionSet, &rci, &a.recenterAction));
+
     auto path = [&](const char* s) { XrPath p; xrStringToPath(a.instance, s, &p); return p; };
     XrActionSuggestedBinding touch[] = {{a.gripPose, path("/user/hand/left/input/grip/pose")},
-                                        {a.gripPose, path("/user/hand/right/input/grip/pose")}};
+                                        {a.gripPose, path("/user/hand/right/input/grip/pose")},
+                                        {a.recenterAction, path("/user/hand/left/input/thumbstick/click")},
+                                        {a.recenterAction, path("/user/hand/right/input/thumbstick/click")}};
     XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
     sb.interactionProfile = path("/interaction_profiles/oculus/touch_controller");
     sb.suggestedBindings = touch;
-    sb.countSuggestedBindings = 2;
+    sb.countSuggestedBindings = 4;
     XR_CHECK(xrSuggestInteractionProfileBindings(a.instance, &sb));
 
     if (a.eyeGazeSupported) {
@@ -456,6 +471,9 @@ void applyConfig(App& a, const AppConfig& c) {
 void onMessage(qvd::MsgType type, uint8_t channel, std::vector<uint8_t>& p) {
     App& a = gApp;
     switch (type) {
+        case qvd::MsgType::Recenter:
+            a.recenterRequested = true;
+            break;
         case qvd::MsgType::Config:
             if (auto c = parseConfig(p)) {
                 std::lock_guard<std::mutex> lock(a.configMutex);
@@ -568,11 +586,6 @@ void collectSensors(App& a, XrTime t) {
         }
     }
 
-    XrActiveActionSet active{a.actionSet, XR_NULL_PATH};
-    XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
-    sync.countActiveActionSets = 1;
-    sync.activeActionSets = &active;
-    xrSyncActions(a.session, &sync);
     for (int i = 0; i < 2; i++) {
         XrSpaceLocation cl{XR_TYPE_SPACE_LOCATION};
         if (a.gripSpaces[i] && XR_SUCCEEDED(xrLocateSpace(a.gripSpaces[i], a.localSpace, t, &cl)) &&
@@ -614,6 +627,42 @@ void collectSensors(App& a, XrTime t) {
 
 // ---------------------------------------------------------------- frame
 
+XrPosef composePose(const XrPosef& parent, const XrPosef& child) {
+    XrVector3f p = rotate(parent.orientation, child.position);
+    return {quatMul(parent.orientation, child.orientation),
+            {parent.position.x + p.x, parent.position.y + p.y, parent.position.z + p.z}};
+}
+
+void syncInput(App& a) {
+    XrActiveActionSet active{a.actionSet, XR_NULL_PATH};
+    XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
+    sync.countActiveActionSets = 1;
+    sync.activeActionSets = &active;
+    if (XR_FAILED(xrSyncActions(a.session, &sync))) return;
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = a.recenterAction;
+    XrActionStateBoolean st{XR_TYPE_ACTION_STATE_BOOLEAN};
+    if (XR_SUCCEEDED(xrGetActionStateBoolean(a.session, &gi, &st)) && st.changedSinceLastSync && st.currentState) {
+        a.recenterRequested = true;
+    }
+}
+
+/// Re-anchor the layout in front of the user: head position, heading only (ignore pitch/roll).
+void updateAnchor(App& a, XrTime t) {
+    if (!a.recenterRequested && a.anchorValid) return;
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(xrLocateSpace(a.viewSpace, a.localSpace, t, &loc))) return;
+    const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+    if ((loc.locationFlags & need) != need) return;  // headset not worn / tracking lost: try again next frame
+    XrVector3f fwd = rotate(loc.pose.orientation, {0, 0, -1});
+    float yaw = std::atan2(-fwd.x, -fwd.z);
+    a.anchor = {quatAxis(0, 1, 0, yaw), loc.pose.position};
+    a.anchorValid = true;
+    a.recenterRequested = false;
+    LOGI("recentered: yaw %.1f deg, pos %.2f %.2f %.2f", yaw / kDeg, loc.pose.position.x, loc.pose.position.y,
+         loc.pose.position.z);
+}
+
 void renderFrame(App& a) {
     XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState fs{XR_TYPE_FRAME_STATE};
@@ -629,6 +678,8 @@ void renderFrame(App& a) {
         }
         if (c) applyConfig(a, *c);
     }
+    syncInput(a);
+    updateAnchor(a, fs.predictedDisplayTime);
 
     std::vector<XrCompositionLayerBaseHeader*> layers;
     XrCompositionLayerPassthroughFB pt{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
@@ -667,7 +718,7 @@ void renderFrame(App& a) {
                 l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                 l.subImage = sub;
                 XrVector3f pos = rotate(q, {0, 0, -c.distanceM});
-                l.pose = {q, {pos.x, pos.y + c.heightM, pos.z}};
+                l.pose = composePose(a.anchor, {q, {pos.x, pos.y + c.heightM, pos.z}});
                 l.size = {c.widthM, c.widthM * float(c.height) / float(c.width)};
                 quads.push_back(l);
                 layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&quads.back()));
@@ -678,7 +729,7 @@ void renderFrame(App& a) {
                 l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                 l.subImage = sub;
                 // The user sits at the cylinder's centre, so the screen is radiusM away.
-                l.pose = {q, {0, c.heightM, 0}};
+                l.pose = composePose(a.anchor, {q, {0, c.heightM, 0}});
                 l.radius = c.radiusM;
                 l.centralAngle = c.widthM / c.radiusM;
                 l.aspectRatio = float(c.width) / float(c.height);
@@ -711,12 +762,17 @@ void pollXrEvents(App& a) {
                 XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
                 bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                 if (XR_SUCCEEDED(xrBeginSession(a.session, &bi))) a.sessionRunning = true;
+            } else if (a.state == XR_SESSION_STATE_FOCUSED) {
+                a.recenterRequested = true;  // headset (re)mounted: put the screens in front again
             } else if (a.state == XR_SESSION_STATE_STOPPING) {
                 xrEndSession(a.session);
                 a.sessionRunning = false;
             } else if (a.state == XR_SESSION_STATE_EXITING || a.state == XR_SESSION_STATE_LOSS_PENDING) {
                 ANativeActivity_finish(a.android->activity);
             }
+        }
+        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+            a.recenterRequested = true;  // system recenter (hold the Meta button)
         }
         ev = {XR_TYPE_EVENT_DATA_BUFFER};
     }

@@ -209,6 +209,9 @@ final class App {
             if applying { return (409, "text/plain", Data("busy".utf8)) }
             Task { @MainActor in await self.apply(cfg) }
             return (200, "application/json", Data("{\"ok\":true}".utf8))
+        case ("POST", "/api/recenter"):
+            server.send(.recenter, payload: Data())
+            return (200, "application/json", Data("{\"ok\":true}".utf8))
         case ("POST", "/api/keyframe"):
             pipelines.forEach { $0.requestKeyframe() }
             return (200, "application/json", Data("{\"ok\":true}".utf8))

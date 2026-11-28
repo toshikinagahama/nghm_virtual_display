@@ -18,6 +18,7 @@ enum QVD {
         case pong = 0x05
         case keyframeReq = 0x06
         case log = 0x07
+        case recenter = 0x08
         case videoCodec = 0x10
         case videoFrame = 0x11
         case frameAck = 0x12

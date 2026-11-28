@@ -48,6 +48,7 @@ let dashboardHTML = #"""
   <span id="conn" class="pill">未接続</span>
   <span class="hint" id="device"></span>
   <span style="flex:1"></span>
+  <button onclick="fetch('/api/recenter',{method:'POST'})">正面に戻す</button>
   <button class="secondary" onclick="fetch('/api/keyframe',{method:'POST'})">キーフレーム再送</button>
 </header>
 <main>
@@ -82,6 +83,7 @@ let dashboardHTML = #"""
         <button class="secondary" onclick="autoArrange()">横に並べる</button>
       </div>
       <p class="hint">解像度・コーデック・ビットレートを変えた画面だけ作り直す。形状・大きさ・位置は即反映。<br>
+      画面の位置は装着した瞬間の正面が基準。ずれたらコントローラーのスティック押し込みか「正面に戻す」。<br>
       PPD = 画面の横方向 1度あたりの画素数。Quest 3 のパネルは約25 PPD。大きく上回ると解像度の無駄、下回るとぼやける。</p>
     </section>
   </div>

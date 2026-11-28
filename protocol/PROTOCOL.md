@@ -24,6 +24,7 @@
 | 0x05 | PONG | 双方向 | PINGのu64をそのまま返す |
 | 0x06 | KEYFRAME_REQ | Q→H | なし（channelで画面指定） |
 | 0x07 | LOG | Q→H | UTF-8 テキスト |
+| 0x08 | RECENTER | H→Q | なし。画面を今の正面に置き直す（Quest側でもスティック押し込み・装着時に自動） |
 | 0x10 | VIDEO_CODEC | H→Q | Annex-B の VPS/SPS/PPS |
 | 0x11 | VIDEO_FRAME | H→Q | `u64 captureTimeUs, u32 flags, Annex-B NAL...`（flags bit0 = keyframe） |
 | 0x12 | FRAME_ACK | Q→H | `u64 captureTimeUs, u32 decodeUs`（表示した画面のフレーム毎。ホスト時計だけで遅延を計測できる） |
