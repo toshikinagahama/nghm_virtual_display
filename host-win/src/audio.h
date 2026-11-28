@@ -11,12 +11,15 @@ public:
     ~LoopbackAudio() { stop(); }
     bool start(ChunkFn fn);
     void stop();
+    /// Loudest sample (0-32767) since the last call: 0 while sound plays means muting killed the capture.
+    int takePeak() { return peak_.exchange(0); }
 
 private:
     void loop();
     ChunkFn fn_;
     std::thread thread_;
     std::atomic<bool> running_{false};
+    std::atomic<int> peak_{0};
 };
 
 /// Mutes / restores the default output device so sound only comes out of the Quest.

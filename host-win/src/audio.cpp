@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <string>
+#include <utility>
 #include <cmath>
 
 #include "common.h"
@@ -92,7 +94,12 @@ void LoopbackAudio::loop() {
                 resamplePos -= frames;
                 if (frames) { lastL = sampleAt(frames - 1, 0); lastR = sampleAt(frames - 1, 1); }
                 cap->ReleaseBuffer(frames);
-                if (!out.empty()) fn_(out, nowUs());
+                if (!out.empty()) {
+                    int16_t pk = 0;
+                    for (int16_t v : out) pk = std::max<int16_t>(pk, int16_t(v < 0 ? -(v + 1) : v));
+                    peak_ = std::max<int>(peak_.load(), pk);
+                    fn_(out, nowUs());
+                }
             }
         }
         client->Stop();
@@ -102,35 +109,65 @@ void LoopbackAudio::loop() {
 }
 
 namespace OutputMute {
-static bool gSaved = false, gWasMuted = false;
+// Every active render endpoint (speakers, headphones, monitor audio...) -> its mute state before we muted it.
+static std::vector<std::pair<std::wstring, BOOL>> gSaved;
+static bool gMuted = false;
 
-static Com<IAudioEndpointVolume> endpoint() {
-    Com<IMMDeviceEnumerator> en;
-    Com<IMMDevice> dev;
+static Com<IMMDeviceCollection> renderDevices(Com<IMMDeviceEnumerator>& en) {
+    Com<IMMDeviceCollection> col;
+    HRESULT h = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                                 reinterpret_cast<void**>(en.put()));
+    if (FAILED(h)) { qlog("mute: device enumerator %s", hr(h).c_str()); return col; }
+    h = en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, col.put());
+    if (FAILED(h)) qlog("mute: EnumAudioEndpoints %s", hr(h).c_str());
+    return col;
+}
+
+static Com<IAudioEndpointVolume> volumeOf(IMMDevice* dev) {
     Com<IAudioEndpointVolume> vol;
-    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
-                                   reinterpret_cast<void**>(en.put()))) &&
-        SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, dev.put())))
-        dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(vol.put()));
+    dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(vol.put()));
     return vol;
 }
 
 void mute() {
-    if (gSaved) return;
-    auto v = endpoint();
-    if (!v) return;
-    BOOL m = FALSE;
-    v->GetMute(&m);
-    gWasMuted = m;
-    gSaved = true;
-    v->SetMute(TRUE, nullptr);
-    qlog("PC output muted (audio goes to the Quest)");
+    if (gMuted) return;
+    gMuted = true;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // may run on any thread
+    Com<IMMDeviceEnumerator> en;
+    auto col = renderDevices(en);
+    UINT n = 0;
+    if (col) col->GetCount(&n);
+    for (UINT i = 0; i < n; i++) {
+        Com<IMMDevice> dev;
+        if (FAILED(col->Item(i, dev.put()))) continue;
+        LPWSTR id = nullptr;
+        dev->GetId(&id);
+        std::wstring wid = id ? id : L"?";
+        if (id) CoTaskMemFree(id);
+        auto vol = volumeOf(dev.get());
+        if (!vol) { qlog("mute: output %u has no volume control", i); continue; }
+        BOOL was = FALSE, now = FALSE;
+        vol->GetMute(&was);
+        HRESULT h = vol->SetMute(TRUE, nullptr);
+        vol->GetMute(&now);
+        gSaved.push_back({wid, was});
+        qlog("mute: output %u %s -> SetMute %s, now muted=%d", i, narrow(wid).c_str(), hr(h).c_str(), int(now));
+    }
+    qlog("PC outputs muted (%u device(s)); audio goes to the Quest", n);
 }
 
 void restore() {
-    if (!gSaved) return;
-    gSaved = false;
-    if (auto v = endpoint()) v->SetMute(gWasMuted, nullptr);
-    qlog("PC output restored");
+    if (!gMuted) return;
+    gMuted = false;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Com<IMMDeviceEnumerator> en;
+    CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(en.put()));
+    for (auto& [id, was] : gSaved) {
+        Com<IMMDevice> dev;
+        if (en && SUCCEEDED(en->GetDevice(id.c_str(), dev.put())))
+            if (auto vol = volumeOf(dev.get())) vol->SetMute(was, nullptr);
+    }
+    gSaved.clear();
+    qlog("PC outputs restored");
 }
 }  // namespace OutputMute

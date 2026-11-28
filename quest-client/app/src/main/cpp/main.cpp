@@ -67,7 +67,7 @@ struct AppConfig {
     bool passthrough = true;
     bool mirror = false;               // mirroring the Mac's screen instead of extended displays
     std::string audioOutput = "mac";  // "mac" | "quest"
-    bool handInput = false;            // hand tracking as a pointer (off saves battery)
+    bool handInput = true;             // hand tracking as a pointer (pinch); off saves battery
     bool powerSave = false;            // 72 Hz + power-savings CPU/GPU levels
     bool sensorStream = false;         // stream head/controller/hand data to the PC
     std::vector<DisplayConfig> displays;
@@ -80,7 +80,7 @@ std::optional<AppConfig> parseConfig(const std::vector<uint8_t>& payload) {
     c.passthrough = v["background"].string("passthrough") != "dark";
     c.audioOutput = v["audioOutput"].string("mac");
     c.mirror = v["mode"].string("extended") == "mirror";
-    c.handInput = v["handInput"].boolean(false);
+    c.handInput = v["handInput"].boolean(true);
     c.powerSave = v["powerSave"].boolean(false);
     c.sensorStream = v["sensorStream"].boolean(false);
     for (const auto& d : v["displays"].arr) {

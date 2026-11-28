@@ -29,7 +29,8 @@ struct AppConfig: Codable, Equatable {
     var mode: String = "extended"           // "extended" (virtual displays) | "mirror" (the Mac's main screen)
     var background: String = "passthrough"  // "passthrough" | "dark"
     var audioOutput: String = "mac"         // "mac" | "quest"
-    var handInput: Bool = false             // hand tracking pointer on the Quest (off saves battery)
+    var handInput: Bool = true              // hand tracking pointer on the Quest (pinch); off saves battery
+    var settingsVersion: Int = 2            // bump to migrate saved settings
     var powerSave: Bool = false             // Quest: 72 Hz + power-savings CPU/GPU levels
     var sensorStream: Bool = false          // Quest streams head/controller/hand data
     var displays: [DisplayConfig] = [DisplayConfig(id: 0)]
@@ -41,7 +42,9 @@ struct AppConfig: Codable, Equatable {
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "extended"
         background = try c.decodeIfPresent(String.self, forKey: .background) ?? "passthrough"
         audioOutput = try c.decodeIfPresent(String.self, forKey: .audioOutput) ?? "mac"
-        handInput = try c.decodeIfPresent(Bool.self, forKey: .handInput) ?? false
+        handInput = try c.decodeIfPresent(Bool.self, forKey: .handInput) ?? true
+        settingsVersion = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 1
+        if settingsVersion < 2 { handInput = true; settingsVersion = 2 }  // v2: pinch input on by default
         powerSave = try c.decodeIfPresent(Bool.self, forKey: .powerSave) ?? false
         sensorStream = try c.decodeIfPresent(Bool.self, forKey: .sensorStream) ?? false
         displays = try c.decodeIfPresent([DisplayConfig].self, forKey: .displays) ?? [DisplayConfig(id: 0)]

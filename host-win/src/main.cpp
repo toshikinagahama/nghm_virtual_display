@@ -408,6 +408,7 @@ private:
                          d["captureFps"].number(), d["encodeFps"].number(), d["sendFps"].number(), d["dropped"].number(),
                          d["mbps"].number(), d["latencyMs"].number(-1), pipelines_[i]->encoderDebug().c_str());
                 }
+                if (audio_) qlog("audio: streaming to Quest, capture peak %d/32767 (0 while something plays = muting also silenced the capture)", audio_->takePeak());
                 if (clientStats_.type == Value::Object) {
                     std::string q;
                     for (const auto& d : clientStats_["displays"].arr)

@@ -13,7 +13,9 @@ AppConfig AppConfig::fromJson(const json::Value& v) {
     c.mode = v["mode"].string("extended");
     c.background = v["background"].string("passthrough");
     c.audioOutput = v["audioOutput"].string("mac") == "quest" ? "quest" : "pc";
-    c.handInput = v["handInput"].boolean(false);
+    c.handInput = v["handInput"].boolean(true);
+    c.settingsVersion = int(v["settingsVersion"].number(1));
+    if (c.settingsVersion < 2) { c.handInput = true; c.settingsVersion = 2; }  // v2: pinch input on by default
     c.powerSave = v["powerSave"].boolean(false);
     c.sensorStream = v["sensorStream"].boolean(false);
     if (v["displays"].type == json::Value::Array && !v["displays"].arr.empty()) {
@@ -48,6 +50,7 @@ json::Value AppConfig::toJson() const {
     // The Quest client and the shared dashboard know "mac" | "quest"; "mac" means "the PC's speakers".
     o.obj["audioOutput"] = str(audioOutput == "quest" ? "quest" : "mac");
     o.obj["handInput"] = flag(handInput);
+    o.obj["settingsVersion"] = num(settingsVersion);
     o.obj["powerSave"] = flag(powerSave);
     o.obj["sensorStream"] = flag(sensorStream);
     Value arr = array();

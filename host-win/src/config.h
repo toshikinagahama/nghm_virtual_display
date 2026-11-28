@@ -23,7 +23,8 @@ struct AppConfig {
     std::string mode = "extended";  // "extended" | "mirror"
     std::string background = "passthrough";
     std::string audioOutput = "pc";  // "pc" (shown as "mac" on the wire for compatibility) | "quest"
-    bool handInput = false, powerSave = false, sensorStream = false;
+    bool handInput = true, powerSave = false, sensorStream = false;  // pinch input on by default
+    int settingsVersion = 2;
     std::vector<DisplayConfig> displays{DisplayConfig{}};
 
     static AppConfig fromJson(const json::Value& v);
