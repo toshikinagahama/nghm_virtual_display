@@ -225,11 +225,19 @@ void updateAnchor(App& a, XrTime t) {
     const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
     if ((loc.locationFlags & need) != need) return;  // headset not worn / tracking lost: try again next frame
     XrVector3f fwd = rotate(loc.pose.orientation, {0, 0, -1});
-    float yaw = std::atan2(-fwd.x, -fwd.z);
+    float headYaw = std::atan2(-fwd.x, -fwd.z);
+    // Turn the whole screen group so its centre lands straight ahead (screens keep their relative layout).
+    float sx = 0, sy = 0;
+    for (const auto& s : a.screens) {
+        sx += std::sin(s.cfg.yawDeg * kDeg);
+        sy += std::cos(s.cfg.yawDeg * kDeg);
+    }
+    float groupYaw = a.screens.empty() ? 0.f : std::atan2(sx, sy);
+    float yaw = headYaw - groupYaw;
     a.anchor = {quatAxis(0, 1, 0, yaw), loc.pose.position};
     a.anchorValid = true;
     a.recenterRequested = false;
-    LOGI("recentered: yaw %.1f deg", yaw / kDeg);
+    LOGI("recentered: head %.1f deg, group %.1f deg", headYaw / kDeg, groupYaw / kDeg);
 }
 
 bool headPose(App& a, XrTime t, XrPosef& out) {
