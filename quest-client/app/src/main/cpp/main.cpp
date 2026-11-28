@@ -229,7 +229,8 @@ bool initInstance(App& a) {
                               XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME};
     const char* optional[] = {XR_FB_PASSTHROUGH_EXTENSION_NAME, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,
                               XR_EXT_HAND_TRACKING_EXTENSION_NAME, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME,
-                              XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME};
+                              XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
+                              XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME};
     std::vector<const char*> exts;
     for (auto* e : required) {
         if (!available.count(e)) { LOGE("required extension %s missing", e); return false; }
@@ -686,6 +687,8 @@ void renderFrame(App& a) {
     std::vector<XrCompositionLayerQuad> quads;
     std::vector<XrCompositionLayerCylinderKHR> cylinders;
     std::vector<XrCompositionLayerSettingsFB> settings;
+    std::vector<XrCompositionLayerImageLayoutFB> layouts;
+    layouts.reserve(a.screens.size());
     quads.reserve(a.screens.size());
     cylinders.reserve(a.screens.size());
     settings.reserve(a.screens.size());
@@ -703,11 +706,21 @@ void renderFrame(App& a) {
             sub.swapchain = s.swapchain;
             sub.imageRect = {{0, 0}, {c.width, c.height}};
             const void* next = nullptr;
+            if (a.has(XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME)) {
+                // Decoded video lands in the surface top-row-first; the compositor samples GL-style
+                // (bottom row first), so the image would appear upside down and mirrored.
+                XrCompositionLayerImageLayoutFB il{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
+                il.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
+                il.next = const_cast<void*>(next);
+                layouts.push_back(il);
+                next = &layouts.back();
+            }
             if (a.has(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME)) {
                 // Compositor-side supersampling + sharpening makes small text noticeably crisper.
                 XrCompositionLayerSettingsFB st{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
                 st.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB |
                                 XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
+                st.next = const_cast<void*>(next);
                 settings.push_back(st);
                 next = &settings.back();
             }
