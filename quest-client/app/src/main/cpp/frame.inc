@@ -702,6 +702,11 @@ void updateInteraction(App& a, XrTime t) {
             a.grab.cfg.radiusM = cd;
             return;
         }
+        // One press per 0.4 s on UI: a flickering pinch otherwise sends the same command several times.
+        if (h.selectPressed && (h.target == App::HandInput::Gear || h.target == App::HandInput::Panel)) {
+            if (t - a.lastPressTime < 400'000'000) continue;
+            a.lastPressTime = t;
+        }
         if (h.selectPressed && h.target == App::HandInput::Gear) {
             if (a.panelOpen) a.panelOpen = false;
             else openPanel(a, t);

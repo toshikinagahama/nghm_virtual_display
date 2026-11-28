@@ -67,7 +67,12 @@ std::set<std::wstring> ParsecVdd::activeParsecDisplays() {
     std::set<std::wstring> out;
     DISPLAY_DEVICEW ad{sizeof(ad)};
     for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &ad, 0); i++) {
-        if (!(ad.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+        // Only outputs of the Parsec adapter, never the real panel (a mix-up once picked \\.\DISPLAY1).
+        if (!(ad.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || (ad.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) ||
+            !wcsstr(ad.DeviceString, L"Parsec")) {
+            ad = DISPLAY_DEVICEW{sizeof(ad)};
+            continue;
+        }
         DISPLAY_DEVICEW md{sizeof(md)};
         for (DWORD j = 0; EnumDisplayDevicesW(ad.DeviceName, j, &md, 0); j++) {
             if (wcsstr(md.DeviceID, L"PSCCDD0")) { out.insert(ad.DeviceName); break; }  // Parsec monitor id
@@ -105,6 +110,14 @@ void ParsecVdd::removeDisplay(int vddIndex) {
 }
 
 bool ParsecVdd::setMode(const std::wstring& device, int width, int height, int hz) {
+    // Never touch the primary (built-in) display's mode.
+    MONITORINFOEXW pm{};
+    pm.cbSize = sizeof(pm);
+    GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &pm);
+    if (_wcsicmp(pm.szDevice, device.c_str()) == 0) {
+        qlog("refusing to change the mode of the primary display %s", narrow(device).c_str());
+        return false;
+    }
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
     dm.dmPelsWidth = DWORD(width);

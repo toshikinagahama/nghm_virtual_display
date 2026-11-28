@@ -285,6 +285,7 @@ struct App {
         DisplayConfig cfg;            // live layout while dragging
     } grab;
     XrTime lastFrameTime = 0;
+    XrTime lastPressTime = 0;  // debounce: pinch detection can flicker and fire several presses
 
     struct Battery {
         bool valid = false, charging = false;
