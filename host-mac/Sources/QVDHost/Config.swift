@@ -29,6 +29,8 @@ struct AppConfig: Codable, Equatable {
     var background: String = "passthrough"  // "passthrough" | "dark"
     var audioOutput: String = "mac"         // "mac" | "quest"
     var handInput: Bool = false             // hand tracking pointer on the Quest (off saves battery)
+    var powerSave: Bool = false             // Quest: 72 Hz + power-savings CPU/GPU levels
+    var sensorStream: Bool = false          // Quest streams head/controller/hand data
     var displays: [DisplayConfig] = [DisplayConfig(id: 0)]
 
     init() {}
@@ -38,6 +40,8 @@ struct AppConfig: Codable, Equatable {
         background = try c.decodeIfPresent(String.self, forKey: .background) ?? "passthrough"
         audioOutput = try c.decodeIfPresent(String.self, forKey: .audioOutput) ?? "mac"
         handInput = try c.decodeIfPresent(Bool.self, forKey: .handInput) ?? false
+        powerSave = try c.decodeIfPresent(Bool.self, forKey: .powerSave) ?? false
+        sensorStream = try c.decodeIfPresent(Bool.self, forKey: .sensorStream) ?? false
         displays = try c.decodeIfPresent([DisplayConfig].self, forKey: .displays) ?? [DisplayConfig(id: 0)]
     }
 

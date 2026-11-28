@@ -82,6 +82,10 @@ let dashboardHTML = #"""
         <div><label>手で操作（ハンドトラッキング）</label><select id="handInput"><option value="false">オフ</option><option value="true">オン</option></select></div>
       </div>
       <div class="row">
+        <div><label>省電力（72Hz・CPU/GPU省電力）</label><select id="powerSave"><option value="false">オフ（90Hz）</option><option value="true">オン（72Hz）</option></select></div>
+        <div><label>センサー送信</label><select id="sensorStream"><option value="false">オフ</option><option value="true">オン</option></select></div>
+      </div>
+      <div class="row">
         <div><label>音声の状態</label><div id="audioState" class="hint" style="padding-top:6px">—</div></div>
       </div>
       <div id="cfgDisplays"></div>
@@ -135,7 +139,8 @@ es.onmessage = (e) => {
     metric('qfps','表示fps', c.fps, '', '', 0) +
     metric('qcpu','CPUレベル', c.cpuLevel, '', '', 5) +
     metric('qgpu','GPUレベル', c.gpuLevel, '', '', 5) +
-    metric('qbat','バッテリー', c.batteryPct, '%', '', 100) : '<span class="hint">Quest未接続</span>';
+    metric('qbat','バッテリー', c.batteryPct, '%', '', 100) +
+    metric('qma', c.charging ? '電池への電流（充電中）' : '電池からの電流', c.batteryMa, 'mA', '', 0) : '<span class="hint">Quest未接続</span>';
   const cd = {}; (c.displays||[]).forEach(d => cd[d.id] = d);
   document.getElementById('displays').innerHTML = (s.displays||[]).map(d => {
     const q = cd[d.id] || {}; const k = 'd'+d.id;
@@ -174,6 +179,8 @@ function renderCfg() {
   document.getElementById('background').value = cfg.background;
   document.getElementById('audioOutput').value = cfg.audioOutput || 'mac';
   document.getElementById('handInput').value = String(!!cfg.handInput);
+  document.getElementById('powerSave').value = String(!!cfg.powerSave);
+  document.getElementById('sensorStream').value = String(!!cfg.sensorStream);
   document.getElementById('cfgDisplays').innerHTML = cfg.displays.map((d,i) => `
     <div class="cfgdisp" data-i="${i}">
       <b>画面 ${i+1}</b>
@@ -204,6 +211,8 @@ function readCfg() {
   cfg.background = document.getElementById('background').value;
   cfg.audioOutput = document.getElementById('audioOutput').value;
   cfg.handInput = document.getElementById('handInput').value === 'true';
+  cfg.powerSave = document.getElementById('powerSave').value === 'true';
+  cfg.sensorStream = document.getElementById('sensorStream').value === 'true';
   document.querySelectorAll('.cfgdisp').forEach(el => {
     const d = cfg.displays[+el.dataset.i];
     el.querySelectorAll('[data-f]').forEach(inp => {

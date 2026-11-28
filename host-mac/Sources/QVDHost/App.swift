@@ -227,6 +227,10 @@ final class App {
             return
         case "audio":
             c.audioOutput = (o["output"] as? String) == "quest" ? "quest" : "mac"
+        case "sensors":
+            c.sensorStream = (o["value"] as? Bool) ?? false
+        case "powersave":
+            c.powerSave = (o["value"] as? Bool) ?? false
         case "hands":
             c.handInput = (o["value"] as? Bool) ?? false
         case "background":

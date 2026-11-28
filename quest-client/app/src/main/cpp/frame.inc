@@ -76,7 +76,7 @@ ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
 }
 
 constexpr float kPanelW = 0.62f;
-constexpr int kPanelPxW = 1024, kPanelPxH = 1030;
+constexpr int kPanelPxW = 1024, kPanelPxH = 1210;
 constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
 constexpr float kGearW = 0.16f, kGearH = 0.07f;  // rounded-rect button above the screens
 constexpr int kGearPxW = 256, kGearPxH = 112;
@@ -341,6 +341,16 @@ void drawPanelImpl(App& a) {
     f.draw(c, 40, y + 12, "手で操作", 32, text);
     button({200, y, 380, 64}, "オフ", cfg.handInput ? btn : sel, [&a] { sendControl(a, "{\"op\":\"hands\",\"value\":false}"); });
     button({604, y, 380, 64}, "オン（指でつまむ）", cfg.handInput ? sel : btn, [&a] { sendControl(a, "{\"op\":\"hands\",\"value\":true}"); });
+    y += 90;
+
+    f.draw(c, 40, y + 12, "省電力", 32, text);
+    button({200, y, 380, 64}, "オフ（90Hz）", cfg.powerSave ? btn : sel, [&a] { sendControl(a, "{\"op\":\"powersave\",\"value\":false}"); });
+    button({604, y, 380, 64}, "オン（72Hz）", cfg.powerSave ? sel : btn, [&a] { sendControl(a, "{\"op\":\"powersave\",\"value\":true}"); });
+    y += 90;
+
+    f.draw(c, 40, y + 12, "センサー", 32, text);
+    button({200, y, 380, 64}, "送信しない", cfg.sensorStream ? btn : sel, [&a] { sendControl(a, "{\"op\":\"sensors\",\"value\":false}"); });
+    button({604, y, 380, 64}, "PCへ送信", cfg.sensorStream ? sel : btn, [&a] { sendControl(a, "{\"op\":\"sensors\",\"value\":true}"); });
     y += 90;
 
     f.draw(c, 40, y + 12, "背景", 32, text);

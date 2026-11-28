@@ -67,6 +67,8 @@ struct AppConfig {
     bool passthrough = true;
     std::string audioOutput = "mac";  // "mac" | "quest"
     bool handInput = false;            // hand tracking as a pointer (off saves battery)
+    bool powerSave = false;            // 72 Hz + power-savings CPU/GPU levels
+    bool sensorStream = false;         // stream head/controller/hand data to the PC
     std::vector<DisplayConfig> displays;
 };
 
@@ -77,6 +79,8 @@ std::optional<AppConfig> parseConfig(const std::vector<uint8_t>& payload) {
     c.passthrough = v["background"].string("passthrough") != "dark";
     c.audioOutput = v["audioOutput"].string("mac");
     c.handInput = v["handInput"].boolean(false);
+    c.powerSave = v["powerSave"].boolean(false);
+    c.sensorStream = v["sensorStream"].boolean(false);
     for (const auto& d : v["displays"].arr) {
         DisplayConfig dc;
         dc.id = int(d["id"].number(double(c.displays.size())));
@@ -222,6 +226,11 @@ struct App {
     XrTime lastHeadVelTime = 0;
 
     float refreshHz = 72;
+    bool powerSaveOn = false;
+    bool sensorStream = false;
+    PFN_xrEnumerateDisplayRefreshRatesFB enumRates = nullptr;
+    PFN_xrRequestDisplayRefreshRateFB requestRate = nullptr;
+    PFN_xrPerfSettingsSetPerformanceLevelEXT setPerfLevel = nullptr;
 
     // Screens / network
     std::mutex screensMutex;
@@ -307,6 +316,8 @@ bool initEGL(App& a) {
 
 // ---------------------------------------------------------------- OpenXR setup
 
+void setPowerSave(App& a, bool on);
+
 bool initInstance(App& a) {
     PFN_xrInitializeLoaderKHR initLoader = nullptr;
     xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", reinterpret_cast<PFN_xrVoidFunction*>(&initLoader));
@@ -329,7 +340,8 @@ bool initInstance(App& a) {
     const char* optional[] = {XR_FB_PASSTHROUGH_EXTENSION_NAME, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,
                               XR_EXT_HAND_TRACKING_EXTENSION_NAME, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME,
                               XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
-                              XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME, XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME};
+                              XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME, XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME,
+                              XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME};
     std::vector<const char*> exts;
     for (auto* e : required) {
         if (!available.count(e)) { LOGE("required extension %s missing", e); return false; }
@@ -391,20 +403,35 @@ bool initSession(App& a) {
     XR_CHECK(xrCreateReferenceSpace(a.session, &rs, &a.viewSpace));
 
     if (a.has(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) {
-        PFN_xrEnumerateDisplayRefreshRatesFB enumRates = nullptr;
-        PFN_xrRequestDisplayRefreshRateFB requestRate = nullptr;
-        xrGetInstanceProcAddr(a.instance, "xrEnumerateDisplayRefreshRatesFB", reinterpret_cast<PFN_xrVoidFunction*>(&enumRates));
-        xrGetInstanceProcAddr(a.instance, "xrRequestDisplayRefreshRateFB", reinterpret_cast<PFN_xrVoidFunction*>(&requestRate));
-        uint32_t n = 0;
-        enumRates(a.session, 0, &n, nullptr);
-        std::vector<float> rates(n);
-        enumRates(a.session, n, &n, rates.data());
-        // 90 Hz: smooth head motion, and 60 fps content judders less than at 72 Hz.
-        float best = 0;
-        for (float r : rates) if (r <= 90.5f && r > best) best = r;
-        if (best > 0 && XR_SUCCEEDED(requestRate(a.session, best))) a.refreshHz = best;
+        xrGetInstanceProcAddr(a.instance, "xrEnumerateDisplayRefreshRatesFB", reinterpret_cast<PFN_xrVoidFunction*>(&a.enumRates));
+        xrGetInstanceProcAddr(a.instance, "xrRequestDisplayRefreshRateFB", reinterpret_cast<PFN_xrVoidFunction*>(&a.requestRate));
     }
+    if (a.has(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME)) {
+        xrGetInstanceProcAddr(a.instance, "xrPerfSettingsSetPerformanceLevelEXT", reinterpret_cast<PFN_xrVoidFunction*>(&a.setPerfLevel));
+    }
+    setPowerSave(a, false);
     return true;
+}
+
+/// Power saving: 72 Hz display and CPU/GPU pinned to the power-savings level (decode is done by the
+/// dedicated video block, and we draw almost nothing ourselves). Off: 90 Hz, sustained-high levels.
+void setPowerSave(App& a, bool on) {
+    if (a.enumRates && a.requestRate) {
+        uint32_t n = 0;
+        a.enumRates(a.session, 0, &n, nullptr);
+        std::vector<float> rates(n);
+        a.enumRates(a.session, n, &n, rates.data());
+        float want = on ? 72.f : 90.f, best = 0;
+        for (float r : rates) if (r <= want + 0.5f && r > best) best = r;
+        if (best > 0 && XR_SUCCEEDED(a.requestRate(a.session, best))) a.refreshHz = best;
+    }
+    if (a.setPerfLevel) {
+        XrPerfSettingsLevelEXT lvl = on ? XR_PERF_SETTINGS_LEVEL_POWER_SAVINGS_EXT : XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT;
+        a.setPerfLevel(a.session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, lvl);
+        a.setPerfLevel(a.session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, lvl);
+    }
+    a.powerSaveOn = on;
+    LOGI("power save %s: %.0f Hz", on ? "on" : "off", a.refreshHz);
 }
 
 void initPassthrough(App& a) {
@@ -587,10 +614,13 @@ bool createScreen(App& a, Screen& s, const DisplayConfig& cfg) {
 }
 
 void setHandTracking(App& a, bool on);
+void setPowerSave(App& a, bool on);
 
 void applyConfig(App& a, const AppConfig& c) {
     a.passthroughOn = c.passthrough;
     setHandTracking(a, c.handInput);
+    if (c.powerSave != a.powerSaveOn) setPowerSave(a, c.powerSave);
+    a.sensorStream = c.sensorStream;
     a.uiConfig = c;
     a.panel.dirty = true;
     std::vector<Screen> next(c.displays.size());
@@ -715,8 +745,8 @@ void sendStats(App& a) {
     const auto& b = a.battery;
     char tail[256];
     snprintf(tail, sizeof(tail),
-             "],\"audioBufferMs\":%d,\"batteryPct\":%d,\"charging\":%s,\"batteryMa\":%.0f,\"batteryMah\":%d,\"background\":\"%s\"}",
-             a.audio.bufferedMs(), b.valid ? b.pct : -1, b.charging ? "true" : "false", b.currentMa, b.chargeUah / 1000,
+             "],\"refreshHz\":%.0f,\"powerSave\":%s,\"audioBufferMs\":%d,\"batteryPct\":%d,\"charging\":%s,\"batteryMa\":%.0f,\"batteryMah\":%d,\"background\":\"%s\"}",
+             a.refreshHz, a.powerSaveOn ? "true" : "false", a.audio.bufferedMs(), b.valid ? b.pct : -1, b.charging ? "true" : "false", b.currentMa, b.chargeUah / 1000,
              a.passthroughOn ? "passthrough" : "dark");
     s += tail;
     a.conn.sendText(qvd::MsgType::Stats, s);
@@ -742,7 +772,7 @@ struct SensorBatch {
 };
 
 void collectSensors(App& a, XrTime t) {
-    if (!a.conn.connected()) return;
+    if (!a.conn.connected() || !a.sensorStream) return;
     SensorBatch b;
 
     XrSpaceVelocity vel{XR_TYPE_SPACE_VELOCITY};
