@@ -23,16 +23,14 @@ Decoder::Decoder(int id, ANativeWindow* window, int width, int height, const std
     : id_(id), window_(window), width_(width), height_(height),
       mime_(codec == "h264" ? "video/avc" : "video/hevc"), conn_(conn) {
     ANativeWindow_acquire(window_);
+    thread_ = std::thread([this] { run(); });
     requestKeyframe();
 }
 
 Decoder::~Decoder() {
-    CodecPtr old;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        old.swap(codec_);
-    }
-    old.reset();  // stops and deletes (unless a callback still holds a ref; it finishes it then)
+    running_ = false;
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.join();
     ANativeWindow_release(window_);
 }
 
@@ -40,49 +38,31 @@ void Decoder::requestKeyframe() {
     if (conn_) conn_->send(qvd::MsgType::KeyframeReq, uint8_t(id_), nullptr, 0);
 }
 
-Decoder::CodecPtr Decoder::createCodec(const uint8_t* csd, size_t len) {
-    AMediaCodec* raw = AMediaCodec_createDecoderByType(mime_.c_str());
-    if (!raw) {
+AMediaCodec* Decoder::createCodec(const std::vector<uint8_t>& csd) {
+    AMediaCodec* codec = AMediaCodec_createDecoderByType(mime_.c_str());
+    if (!codec) {
         LOGE("display %d: no decoder for %s", id_, mime_.c_str());
         return nullptr;
     }
-    CodecPtr codec(raw, [](AMediaCodec* c) {
-        AMediaCodec_stop(c);
-        AMediaCodec_delete(c);
-    });
     AMediaFormat* fmt = AMediaFormat_new();
     AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime_.c_str());
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, width_);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, height_);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_WIDTH, width_);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_HEIGHT, height_);
-    AMediaFormat_setBuffer(fmt, "csd-0", csd, len);
+    AMediaFormat_setBuffer(fmt, "csd-0", csd.data(), csd.size());
     AMediaFormat_setInt32(fmt, "low-latency", 1);                  // Android 11+: no output reordering buffer
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_PRIORITY, 0);       // realtime
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_OPERATING_RATE, 120);
-    AMediaFormat_setInt32(fmt, "vendor.qti-ext-dec-low-latency.enable", 1);  // Snapdragon decode-order output
+    // Snapdragon: output each picture as soon as it is decoded instead of filling the DPB first.
+    AMediaFormat_setInt32(fmt, "vendor.qti-ext-dec-low-latency.enable", 1);
+    AMediaFormat_setInt32(fmt, "vendor.qti-ext-dec-picture-order.enable", 1);
 
-    // Async mode must be selected before configure().
-    AMediaCodecOnAsyncNotifyCallback cb{onInputAvailable, onOutputAvailable, onFormatChanged, onError};
-    AMediaCodec_setAsyncNotifyCallback(raw, cb, this);
-    media_status_t st = AMediaCodec_configure(raw, fmt, window_, nullptr, 0);
+    media_status_t st = AMediaCodec_configure(codec, fmt, window_, nullptr, 0);
     AMediaFormat_delete(fmt);
-    if (st != AMEDIA_OK) {
-        LOGE("display %d: configure failed %d", id_, st);
-        return nullptr;
-    }
-    {
-        // Publish before start so the first input-available callbacks are accepted.
-        std::lock_guard<std::mutex> lock(mutex_);
-        codec_ = codec;
-        freeInputs_.clear();
-        inputTimeUs_.clear();
-        waitingForKeyframe_ = true;
-    }
-    if (AMediaCodec_start(raw) != AMEDIA_OK) {
-        LOGE("display %d: start failed", id_);
-        std::lock_guard<std::mutex> lock(mutex_);
-        codec_.reset();
+    if (st != AMEDIA_OK || AMediaCodec_start(codec) != AMEDIA_OK) {
+        LOGE("display %d: configure/start failed %d", id_, st);
+        AMediaCodec_delete(codec);
         return nullptr;
     }
     LOGI("display %d: decoder %s %dx%d started", id_, mime_.c_str(), width_, height_);
@@ -90,18 +70,14 @@ Decoder::CodecPtr Decoder::createCodec(const uint8_t* csd, size_t len) {
 }
 
 void Decoder::onCodecConfig(const uint8_t* data, size_t len) {
-    CodecPtr old;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        // Parameter sets are re-sent with every keyframe; only restart the codec when they change.
-        if (codec_ && csd_.size() == len && memcmp(csd_.data(), data, len) == 0) return;
-        csd_.assign(data, data + len);
-        old.swap(codec_);
-        freeInputs_.clear();
-        pending_.clear();
-    }
-    old.reset();
-    createCodec(data, len);
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Parameter sets are re-sent with every keyframe; only restart the codec when they change.
+    if (csd_.size() == len && memcmp(csd_.data(), data, len) == 0) return;
+    csd_.assign(data, data + len);
+    csdChanged_ = true;
+    pending_.clear();
+    waitingForKeyframe_ = true;
+    cv_.notify_all();
 }
 
 void Decoder::onFrame(uint64_t captureUs, uint32_t flags, const uint8_t* data, size_t len) {
@@ -111,7 +87,7 @@ void Decoder::onFrame(uint64_t captureUs, uint32_t flags, const uint8_t* data, s
         stats_.framesIn++;
         stats_.bytesIn += len;
         bool key = (flags & qvd::kFrameFlagKeyframe) != 0;
-        if (!codec_ || (waitingForKeyframe_ && !key)) {
+        if (csd_.empty() || (waitingForKeyframe_ && !key)) {
             stats_.dropped++;
             return;
         }
@@ -127,95 +103,120 @@ void Decoder::onFrame(uint64_t captureUs, uint32_t flags, const uint8_t* data, s
             needKey = true;
         }
         if (!needKey) pending_.push_back(Frame{captureUs, std::vector<uint8_t>(data, data + len)});
+        stats_.queue = int(pending_.size());
     }
     if (needKey) requestKeyframe();
-    else pump();
+    else cv_.notify_all();
 }
 
-void Decoder::pump() {
-    while (true) {
-        CodecPtr codec;
-        int32_t idx;
-        Frame f;
+void Decoder::run() {
+    AMediaCodec* codec = nullptr;
+    std::map<uint64_t, uint64_t> inputTimeUs;  // captureUs -> time queued to decoder
+    int inFlight = 0;
+
+    while (running_) {
+        // 1. Wait for work: a new frame, a codec change, or output still to drain.
+        std::vector<uint8_t> newCsd;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (!csdChanged_ && pending_.empty() && inFlight == 0) {
+                cv_.wait_for(lock, std::chrono::milliseconds(50));
+            }
+            if (csdChanged_) {
+                newCsd = csd_;
+                csdChanged_ = false;
+            }
+        }
+        if (!newCsd.empty()) {
+            if (codec) {
+                AMediaCodec_stop(codec);
+                AMediaCodec_delete(codec);
+            }
+            codec = createCodec(newCsd);
+            inputTimeUs.clear();
+            inFlight = 0;
+        }
+        if (!codec) continue;
+
+        // 2. Feed one frame if the decoder has room.
+        bool haveFrame;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            stats_.queue = int(pending_.size());
-            if (!codec_ || freeInputs_.empty() || pending_.empty()) return;
-            codec = codec_;
-            idx = freeInputs_.front();
-            freeInputs_.pop_front();
-            f = std::move(pending_.front());
-            pending_.pop_front();
-            inputTimeUs_[f.captureUs] = nowUs();
-            if (inputTimeUs_.size() > 32) inputTimeUs_.erase(inputTimeUs_.begin());
+            haveFrame = !pending_.empty();
         }
-        size_t cap = 0;
-        uint8_t* buf = AMediaCodec_getInputBuffer(codec.get(), size_t(idx), &cap);
-        if (!buf || cap < f.data.size()) {
-            LOGE("display %d: input buffer too small (%zu < %zu)", id_, cap, f.data.size());
-            AMediaCodec_queueInputBuffer(codec.get(), size_t(idx), 0, 0, 0, 0);
+        if (haveFrame) {
+            ssize_t idx = AMediaCodec_dequeueInputBuffer(codec, 2000);
+            if (idx >= 0) {
+                Frame frame;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    haveFrame = !pending_.empty();
+                    if (haveFrame) {
+                        frame = std::move(pending_.front());
+                        pending_.pop_front();
+                        stats_.queue = int(pending_.size());
+                    }
+                }
+                size_t cap = 0;
+                uint8_t* buf = AMediaCodec_getInputBuffer(codec, size_t(idx), &cap);
+                if (!haveFrame) {
+                    AMediaCodec_queueInputBuffer(codec, size_t(idx), 0, 0, 0, 0);
+                } else if (!buf || cap < frame.data.size()) {
+                    LOGE("display %d: input buffer too small (%zu < %zu)", id_, cap, frame.data.size());
+                    AMediaCodec_queueInputBuffer(codec, size_t(idx), 0, 0, 0, 0);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        waitingForKeyframe_ = true;
+                        pending_.clear();
+                    }
+                    requestKeyframe();
+                } else {
+                    memcpy(buf, frame.data.data(), frame.data.size());
+                    inputTimeUs[frame.captureUs] = nowUs();
+                    if (inputTimeUs.size() > 32) inputTimeUs.erase(inputTimeUs.begin());
+                    AMediaCodec_queueInputBuffer(codec, size_t(idx), 0, frame.data.size(), frame.captureUs, 0);
+                    inFlight++;
+                }
+            }
+        }
+
+        // 3. Drain every finished picture straight to the surface.
+        while (true) {
+            AMediaCodecBufferInfo info;
+            ssize_t out = AMediaCodec_dequeueOutputBuffer(codec, &info, inFlight > 0 ? 1000 : 0);
+            if (out == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+                AMediaFormat* f = AMediaCodec_getOutputFormat(codec);
+                LOGI("display %d: output format %s", id_, AMediaFormat_toString(f));
+                AMediaFormat_delete(f);
+                continue;
+            }
+            if (out == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+            if (out < 0) break;  // nothing ready yet
+            bool config = info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG;
+            AMediaCodec_releaseOutputBuffer(codec, size_t(out), !config);
+            if (config) continue;
+            if (inFlight > 0) inFlight--;
+            uint64_t captureUs = uint64_t(info.presentationTimeUs);
+            uint32_t decodeUs = 0;
+            auto it = inputTimeUs.find(captureUs);
+            if (it != inputTimeUs.end()) {
+                decodeUs = uint32_t(nowUs() - it->second);
+                inputTimeUs.erase(it);
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                waitingForKeyframe_ = true;
-                pending_.clear();
+                stats_.framesOut++;
+                stats_.decodeUsSum += decodeUs;
             }
-            requestKeyframe();
-            continue;
+            qvd::FrameAck ack{captureUs, decodeUs};
+            if (conn_) conn_->send(qvd::MsgType::FrameAck, uint8_t(id_), &ack, sizeof(ack));
         }
-        memcpy(buf, f.data.data(), f.data.size());
-        AMediaCodec_queueInputBuffer(codec.get(), size_t(idx), 0, f.data.size(), f.captureUs, 0);
     }
-}
 
-void Decoder::onInputAvailable(AMediaCodec* codec, void* ud, int32_t index) {
-    auto* self = static_cast<Decoder*>(ud);
-    {
-        std::lock_guard<std::mutex> lock(self->mutex_);
-        if (!self->codec_ || codec != self->codec_.get()) return;
-        self->freeInputs_.push_back(index);
+    if (codec) {
+        AMediaCodec_stop(codec);
+        AMediaCodec_delete(codec);
     }
-    self->pump();
-}
-
-void Decoder::onOutputAvailable(AMediaCodec* codec, void* ud, int32_t index, AMediaCodecBufferInfo* info) {
-    auto* self = static_cast<Decoder*>(ud);
-    if (info->flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) {
-        AMediaCodec_releaseOutputBuffer(codec, size_t(index), false);
-        return;
-    }
-    // Render immediately: the compositor samples the newest buffer of the surface swapchain.
-    AMediaCodec_releaseOutputBuffer(codec, size_t(index), true);
-    uint64_t captureUs = uint64_t(info->presentationTimeUs);
-    uint32_t decodeUs = 0;
-    {
-        std::lock_guard<std::mutex> lock(self->mutex_);
-        if (!self->codec_ || codec != self->codec_.get()) return;
-        auto it = self->inputTimeUs_.find(captureUs);
-        if (it != self->inputTimeUs_.end()) {
-            decodeUs = uint32_t(nowUs() - it->second);
-            self->inputTimeUs_.erase(it);
-        }
-        self->stats_.framesOut++;
-        self->stats_.decodeUsSum += decodeUs;
-    }
-    qvd::FrameAck ack{captureUs, decodeUs};
-    if (self->conn_) self->conn_->send(qvd::MsgType::FrameAck, uint8_t(self->id_), &ack, sizeof(ack));
-}
-
-void Decoder::onFormatChanged(AMediaCodec*, void* ud, AMediaFormat* fmt) {
-    auto* self = static_cast<Decoder*>(ud);
-    LOGI("display %d: output format %s", self->id_, AMediaFormat_toString(fmt));
-}
-
-void Decoder::onError(AMediaCodec*, void* ud, media_status_t err, int32_t code, const char* detail) {
-    auto* self = static_cast<Decoder*>(ud);
-    LOGE("display %d: codec error %d/%d %s", self->id_, err, code, detail ? detail : "");
-    {
-        std::lock_guard<std::mutex> lock(self->mutex_);
-        self->waitingForKeyframe_ = true;
-        self->pending_.clear();
-    }
-    self->requestKeyframe();
 }
 
 DecoderStats Decoder::takeStats() {

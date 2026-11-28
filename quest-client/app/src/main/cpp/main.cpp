@@ -496,12 +496,8 @@ void sendHello(App& a) {
 }
 
 int readBattery() {
-    FILE* f = fopen("/sys/class/power_supply/battery/capacity", "r");
-    if (!f) return -1;
-    int v = -1;
-    if (fscanf(f, "%d", &v) != 1) v = -1;
-    fclose(f);
-    return v;
+    // sysfs battery is blocked by SELinux for apps; TODO: BatteryManager via JNI.
+    return -1;
 }
 
 void sendStats(App& a) {
