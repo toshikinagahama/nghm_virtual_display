@@ -1,0 +1,71 @@
+import Foundation
+
+struct DisplayConfig: Codable, Equatable {
+    var id: Int
+    // Video
+    var width: Int = 2560
+    var height: Int = 1440
+    var fps: Int = 60
+    var codec: String = "hevc"       // "hevc" | "h264"
+    var bitrateMbps: Double = 30
+    var hiDPI: Bool = false          // macOS renders UI at 2x (logical size = width/2 x height/2)
+    // Layout in VR
+    var shape: String = "curved"     // "flat" | "curved"
+    var widthM: Double = 1.2         // physical width of the screen in metres
+    var distanceM: Double = 1.0
+    var radiusM: Double = 1.0        // curvature radius for "curved"
+    var yawDeg: Double = 0
+    var pitchDeg: Double = 0
+    var heightM: Double = 0
+
+    /// True when changing from `other` to `self` needs the encode pipeline to be rebuilt.
+    func needsRebuild(from other: DisplayConfig) -> Bool {
+        width != other.width || height != other.height || fps != other.fps ||
+            codec != other.codec || bitrateMbps != other.bitrateMbps || hiDPI != other.hiDPI
+    }
+}
+
+struct AppConfig: Codable, Equatable {
+    var background: String = "passthrough"  // "passthrough" | "dark"
+    var displays: [DisplayConfig] = [DisplayConfig(id: 0)]
+
+    static var fileURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("QuestVirtualDisplay", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("config.json")
+    }
+
+    static func load() -> AppConfig {
+        guard let data = try? Data(contentsOf: fileURL),
+              let cfg = try? JSONDecoder().decode(AppConfig.self, from: data) else { return AppConfig() }
+        return cfg.sanitized()
+    }
+
+    func save() {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(self) { try? data.write(to: Self.fileURL) }
+    }
+
+    /// Clamp values to what the pipeline supports.
+    func sanitized() -> AppConfig {
+        var c = self
+        if c.displays.isEmpty { c.displays = [DisplayConfig(id: 0)] }
+        c.displays = Array(c.displays.prefix(QVD.maxDisplays))
+        for i in c.displays.indices {
+            c.displays[i].id = i
+            c.displays[i].width = max(640, min(7680, c.displays[i].width & ~1))
+            c.displays[i].height = max(360, min(4320, c.displays[i].height & ~1))
+            c.displays[i].fps = max(24, min(120, c.displays[i].fps))
+            if c.displays[i].codec != "h264" { c.displays[i].codec = "hevc" }
+            c.displays[i].bitrateMbps = max(2, min(200, c.displays[i].bitrateMbps))
+            if c.displays[i].shape != "flat" { c.displays[i].shape = "curved" }
+            c.displays[i].widthM = max(0.2, min(10, c.displays[i].widthM))
+            c.displays[i].distanceM = max(0.3, min(10, c.displays[i].distanceM))
+            c.displays[i].radiusM = max(0.3, min(20, c.displays[i].radiusM))
+        }
+        if c.background != "dark" { c.background = "passthrough" }
+        return c
+    }
+}

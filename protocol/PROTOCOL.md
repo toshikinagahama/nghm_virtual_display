@@ -26,6 +26,7 @@
 | 0x07 | LOG | Q→H | UTF-8 テキスト |
 | 0x10 | VIDEO_CODEC | H→Q | Annex-B の VPS/SPS/PPS |
 | 0x11 | VIDEO_FRAME | H→Q | `u64 captureTimeUs, u32 flags, Annex-B NAL...`（flags bit0 = keyframe） |
+| 0x12 | FRAME_ACK | Q→H | `u64 captureTimeUs, u32 decodeUs`（表示した画面のフレーム毎。ホスト時計だけで遅延を計測できる） |
 | 0x20 | SENSOR | Q→H | `u16 count` + `count × Sample` |
 
 ### JSON: Hello
@@ -48,7 +49,8 @@
 
 - `shape`: `"flat"`（quadレイヤ）/ `"curved"`（cylinderレイヤ, `radiusM` が湾曲半径）
 - `widthM`: 画面の横幅[m]。高さはアスペクト比から自動
-- `distanceM` / `yawDeg` / `pitchDeg` / `heightM`: ユーザー起点の配置
+- `distanceM` / `yawDeg` / `pitchDeg` / `heightM`: ユーザー起点の配置。`yawDeg` は正で左、`pitchDeg` は正で上（OpenXRの右手系、+Y上、-Z前）
+- `hiDPI`: Macのみ。UIを2倍で描画（文字は大きく、作業領域は半分）
 
 ### JSON: ClientStats
 

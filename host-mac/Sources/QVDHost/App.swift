@@ -1,0 +1,219 @@
+import Foundation
+
+/// Owns the pipelines and glues server, dashboard and stats together. All state lives on the main queue.
+final class App {
+    private(set) var config: AppConfig
+    private var pipelines: [DisplayPipeline] = []
+    let server: QVDServer
+    let dashboard = DashboardServer()
+    private let sysmon = SystemMonitor()
+    private let dumpDir: URL?
+    private let persist: Bool
+
+    private var hello: [String: Any]?
+    private var clientStats: [String: Any]?
+    private var sensors: [String: Any] = [:]
+    private var sensorRate = 0, sensorCount = 0
+    private var lastRoll = Date()
+    private var applying = false
+    private(set) var lastSnapshot: [String: Any] = [:]
+    private var ticker: DispatchSourceTimer?
+
+    init(config: AppConfig, port: UInt16, dumpDir: URL?, persist: Bool) {
+        self.config = config
+        self.dumpDir = dumpDir
+        self.persist = persist
+        server = QVDServer(port: port)
+    }
+
+    func start(dashboardPort: UInt16?) async throws {
+        server.onConnect = { [weak self] in DispatchQueue.main.async { self?.clientConnected() } }
+        server.onDisconnect = { [weak self] in DispatchQueue.main.async { self?.hello = nil; self?.clientStats = nil } }
+        server.onMessage = { [weak self] m in self?.handle(m) }
+        try server.start()
+        if let dashboardPort {
+            dashboard.handler = { [weak self] req in
+                guard let self else { return (500, "text/plain", Data()) }
+                return DispatchQueue.main.sync { self.route(req) }
+            }
+            try dashboard.start(port: dashboardPort)
+        }
+        await rebuild(all: config.displays.map(\.id))
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + 1, repeating: 1)
+        t.setEventHandler { [weak self] in self?.tick() }
+        t.resume()
+        ticker = t
+    }
+
+    // MARK: config
+
+    func apply(_ newConfig: AppConfig) async {
+        let new = newConfig.sanitized()
+        let old = config
+        config = new
+        if persist { new.save() }
+        var changed: [Int] = []
+        for d in new.displays {
+            if d.id >= old.displays.count || d.needsRebuild(from: old.displays[d.id]) { changed.append(d.id) }
+        }
+        await rebuild(all: changed, trimTo: new.displays.count)
+        sendConfig()
+    }
+
+    /// Recreate the given pipelines (and drop any beyond `trimTo`).
+    private func rebuild(all ids: [Int], trimTo: Int? = nil) async {
+        applying = true
+        defer { applying = false }
+        if let trimTo, trimTo < pipelines.count {
+            for p in pipelines[trimTo...] { p.stop() }
+            pipelines.removeLast(pipelines.count - trimTo)
+        }
+        for id in ids.sorted() {
+            if id < pipelines.count { pipelines[id].stop() }
+            let p = DisplayPipeline(config: config.displays[id], server: server, dumpDir: dumpDir)
+            if id < pipelines.count { pipelines[id] = p } else { pipelines.append(p) }
+        }
+        // Pipelines beyond the current list (display count increased) were appended above in order.
+        for id in ids.sorted() {
+            do {
+                try await pipelines[id].start()
+            } catch {
+                log("display \(id) failed to start: \(error)")
+            }
+        }
+    }
+
+    private func configJSON() -> [String: Any] {
+        guard let data = try? JSONEncoder().encode(config),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return obj
+    }
+
+    private func sendConfig() { server.sendJSON(.config, configJSON()) }
+
+    private func clientConnected() {
+        sendConfig()
+        pipelines.forEach { $0.requestKeyframe() }
+    }
+
+    // MARK: messages from Quest (server queue)
+
+    private func handle(_ m: QVDServer.Message) {
+        switch m.type {
+        case .frameAck:
+            guard m.payload.count >= 12, Int(m.channel) < pipelines.count else { return }
+            let cap = m.payload.readLE(UInt64.self, at: 0)
+            let dec = m.payload.readLE(UInt32.self, at: 8)
+            DispatchQueue.main.async { if Int(m.channel) < self.pipelines.count { self.pipelines[Int(m.channel)].stats.onAck(captureUs: cap, decodeUs: dec) } }
+        case .keyframeReq:
+            DispatchQueue.main.async { if Int(m.channel) < self.pipelines.count { self.pipelines[Int(m.channel)].requestKeyframe() } }
+        case .hello:
+            let obj = try? JSONSerialization.jsonObject(with: m.payload) as? [String: Any]
+            log("hello from Quest: \(String(decoding: m.payload, as: UTF8.self))")
+            DispatchQueue.main.async { self.hello = obj }
+        case .stats:
+            let obj = try? JSONSerialization.jsonObject(with: m.payload) as? [String: Any]
+            DispatchQueue.main.async { self.clientStats = obj }
+        case .log:
+            log("[quest] \(String(decoding: m.payload, as: UTF8.self))")
+        case .sensor:
+            let parsed = Self.parseSensors(m.payload)
+            DispatchQueue.main.async {
+                for (k, v) in parsed.latest { self.sensors[k] = v }
+                self.sensorCount += parsed.count
+            }
+        default:
+            break
+        }
+    }
+
+    private static func parseSensors(_ p: Data) -> (latest: [String: Any], count: Int) {
+        guard p.count >= 2 else { return ([:], 0) }
+        let count = Int(p.readLE(UInt16.self, at: 0))
+        var off = 2
+        var latest: [String: Any] = [:]
+        for _ in 0..<count {
+            guard off + 12 <= p.count else { break }
+            let kind = p.readLE(UInt16.self, at: off)
+            let n = Int(p.readLE(UInt16.self, at: off + 2))
+            let ts = p.readLE(UInt64.self, at: off + 4)
+            off += 12
+            guard off + n * 4 <= p.count else { break }
+            let values = (0..<n).map { p.readFloat(at: off + $0 * 4) }
+            off += n * 4
+            let name = QVD.SensorKind(rawValue: kind)?.name ?? "kind\(kind)"
+            // Hand joints are large; the dashboard only needs a summary.
+            latest[name] = n > 16 ? ["t": ts, "n": n] : ["t": ts, "v": values]
+        }
+        return (latest, count)
+    }
+
+    // MARK: periodic
+
+    private func tick() {
+        let now = Date()
+        let dt = now.timeIntervalSince(lastRoll)
+        lastRoll = now
+        pipelines.forEach { $0.stats.roll(seconds: dt) }
+        sensorRate = Int(Double(sensorCount) / dt)
+        sensorCount = 0
+        var displays: [[String: Any]] = []
+        for p in pipelines {
+            var s = p.stats.snapshot
+            s["id"] = p.config.id
+            s["resolution"] = "\(p.config.width)x\(p.config.height)"
+            s["codec"] = p.config.codec
+            s["displayID"] = p.displayID ?? 0
+            s["ppd"] = Self.pixelsPerDegree(p.config)
+            displays.append(s)
+        }
+        lastSnapshot = [
+            "connected": server.isConnected,
+            "pendingKB": server.pendingBytes / 1024,
+            "host": sysmon.sample(),
+            "displays": displays,
+            "client": clientStats ?? NSNull(),
+            "hello": hello ?? NSNull(),
+            "sensors": sensors,
+            "sensorRate": sensorRate,
+        ]
+        dashboard.broadcast(lastSnapshot)
+        if server.isConnected { server.send(.ping, payload: { var d = Data(); d.appendLE(Clock.nowUs()); return d }()) }
+    }
+
+    /// Horizontal pixels per degree of view: compare with ~25 PPD of the Quest 3 panel.
+    static func pixelsPerDegree(_ d: DisplayConfig) -> Double {
+        let fovDeg: Double
+        if d.shape == "curved" {
+            // Arc length = widthM on a cylinder of radius radiusM centred on the user.
+            fovDeg = d.widthM / d.radiusM * 180 / .pi
+        } else {
+            fovDeg = 2 * atan(d.widthM / 2 / d.distanceM) * 180 / .pi
+        }
+        return fovDeg > 0 ? Double(d.width) / fovDeg : 0
+    }
+
+    // MARK: dashboard routes (main queue)
+
+    private func route(_ req: DashboardServer.Request) -> (status: Int, contentType: String, body: Data) {
+        switch (req.method, req.path) {
+        case ("GET", "/"), ("GET", "/index.html"):
+            return (200, "text/html; charset=utf-8", Data(dashboardHTML.utf8))
+        case ("GET", "/api/config"):
+            return (200, "application/json", (try? JSONEncoder().encode(config)) ?? Data())
+        case ("POST", "/api/config"):
+            guard let cfg = try? JSONDecoder().decode(AppConfig.self, from: req.body) else {
+                return (400, "text/plain", Data("invalid config".utf8))
+            }
+            if applying { return (409, "text/plain", Data("busy".utf8)) }
+            Task { @MainActor in await self.apply(cfg) }
+            return (200, "application/json", Data("{\"ok\":true}".utf8))
+        case ("POST", "/api/keyframe"):
+            pipelines.forEach { $0.requestKeyframe() }
+            return (200, "application/json", Data("{\"ok\":true}".utf8))
+        default:
+            return (404, "text/plain", Data("not found".utf8))
+        }
+    }
+}

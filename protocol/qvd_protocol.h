@@ -23,6 +23,7 @@ enum class MsgType : uint8_t {
     Log = 0x07,
     VideoCodec = 0x10,
     VideoFrame = 0x11,
+    FrameAck = 0x12,
     Sensor = 0x20,
 };
 
@@ -40,6 +41,12 @@ struct VideoFrameHeader {
     uint32_t flags;  // bit0 = keyframe
 };
 static_assert(sizeof(VideoFrameHeader) == 12, "video frame header must be 12 bytes");
+
+struct FrameAck {
+    uint64_t captureTimeUs;  // echoed from VideoFrameHeader
+    uint32_t decodeUs;
+};
+static_assert(sizeof(FrameAck) == 12, "frame ack must be 12 bytes");
 
 struct SensorSampleHeader {
     uint16_t kind;
