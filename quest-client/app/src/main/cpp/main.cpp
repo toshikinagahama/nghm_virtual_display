@@ -290,6 +290,17 @@ struct App {
     ui::Overlay batteryOverlay;
     std::string batteryText;  // what the overlay currently shows
 
+    // Posture from the headset: pitch (looking down) and how far the head moved forward since recenter.
+    struct Posture {
+        bool valid = false;
+        float downDeg = 0;    // smoothed, + = looking down
+        float forwardCm = 0;  // smoothed, + = head in front of where it was at recenter
+        XrPosef base{{0, 0, 0, 1}, {0, 0, 0}};  // head position + heading at recenter
+        XrTime lastDraw = 0;
+    } posture;
+    ui::Overlay postureOverlay;
+    std::string postureText;
+
     AudioPlayer audio;
     std::atomic<int64_t> lastAudioUs{0};
 
@@ -747,8 +758,8 @@ void sendStats(App& a) {
     const auto& b = a.battery;
     char tail[256];
     snprintf(tail, sizeof(tail),
-             "],\"refreshHz\":%.0f,\"powerSave\":%s,\"audioBufferMs\":%d,\"batteryPct\":%d,\"charging\":%s,\"batteryMa\":%.0f,\"batteryMah\":%d,\"background\":\"%s\"}",
-             a.refreshHz, a.powerSaveOn ? "true" : "false", a.audio.bufferedMs(), b.valid ? b.pct : -1, b.charging ? "true" : "false", b.currentMa, b.chargeUah / 1000,
+             "],\"headDownDeg\":%.1f,\"headForwardCm\":%.1f,\"refreshHz\":%.0f,\"powerSave\":%s,\"audioBufferMs\":%d,\"batteryPct\":%d,\"charging\":%s,\"batteryMa\":%.0f,\"batteryMah\":%d,\"background\":\"%s\"}",
+             a.posture.downDeg, a.posture.forwardCm, a.refreshHz, a.powerSaveOn ? "true" : "false", a.audio.bufferedMs(), b.valid ? b.pct : -1, b.charging ? "true" : "false", b.currentMa, b.chargeUah / 1000,
              a.passthroughOn ? "passthrough" : "dark");
     s += tail;
     a.conn.sendText(qvd::MsgType::Stats, s);

@@ -144,6 +144,8 @@ es.onmessage = (e) => {
     metric('qcpu','CPUレベル', c.cpuLevel, '', '', 5) +
     metric('qgpu','GPUレベル', c.gpuLevel, '', '', 5) +
     metric('qbat','バッテリー', c.batteryPct, '%', '', 100) +
+    metric('qneck','頭の下向き角度', c.headDownDeg, '°', level(c.headDownDeg, 15, 30), 60) +
+    metric('qfwd','頭の前方移動', c.headForwardCm, 'cm', level(c.headForwardCm, 3, 6), 0) +
     metric('qma', c.charging ? '電池への電流（充電中）' : '電池からの電流', c.batteryMa, 'mA', '', 0) : '<span class="hint">Quest未接続</span>';
   const cd = {}; (c.displays||[]).forEach(d => cd[d.id] = d);
   document.getElementById('displays').innerHTML = (s.displays||[]).map(d => {

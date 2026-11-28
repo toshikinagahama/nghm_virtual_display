@@ -80,6 +80,9 @@ constexpr int kPanelPxW = 1024, kPanelPxH = 1300;
 constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
 constexpr float kGearW = 0.16f, kGearH = 0.07f;  // rounded-rect button above the screens
 constexpr int kGearPxW = 256, kGearPxH = 112;
+constexpr float kPostureW = 0.24f;  // posture badge, same height as the buttons
+constexpr int kPosturePxW = 384;
+constexpr float kBarGap = 0.015f;
 constexpr float kCornerM = 0.10f;  // grab handles: the top-left and top-right 10 cm squares of each screen
 const uint32_t kAccent = ui::rgba(90, 169, 255);
 
@@ -113,7 +116,11 @@ XrPosef besideBar(const App& a, float dx) {
     return {c.orientation, pos};
 }
 
-XrPosef gearPose(const App& a) { return besideBar(a, -(kGearW + 0.015f) / 2); }
+// Row above the screens: [settings][battery][posture], centred as a group.
+constexpr float kBarTotal = kGearW + kBarGap + kGearW + kBarGap + kPostureW;
+XrPosef gearPose(const App& a) { return besideBar(a, -kBarTotal / 2 + kGearW / 2); }
+XrPosef batteryPose(const App& a) { return besideBar(a, -kBarTotal / 2 + kGearW + kBarGap + kGearW / 2); }
+XrPosef posturePose(const App& a) { return besideBar(a, kBarTotal / 2 - kPostureW / 2); }
 
 // ---- input
 
@@ -235,6 +242,7 @@ void updateAnchor(App& a, XrTime t) {
     float groupYaw = a.screens.empty() ? 0.f : std::atan2(sx, sy);
     float yaw = headYaw - groupYaw;
     a.anchor = {quatAxis(0, 1, 0, yaw), loc.pose.position};
+    a.posture.base = {quatAxis(0, 1, 0, headYaw), loc.pose.position};
     a.anchorValid = true;
     a.recenterRequested = false;
     LOGI("recentered: head %.1f deg, group %.1f deg", headYaw / kDeg, groupYaw / kDeg);
@@ -407,7 +415,8 @@ void drawStaticOverlays(App& a) {
 bool initOverlays(App& a) {
     if (!a.font.loaded()) a.font.load("/system/fonts/NotoSansCJK-Regular.ttc");
     auto mk = [&](ui::Overlay& o, int w, int h) { return o.create(a.session, a.xrCreateSwapchainAndroidSurfaceKHR, a.env, w, h); };
-    if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, kGearPxW, kGearPxH) || !mk(a.batteryOverlay, kGearPxW, kGearPxH) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
+    if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, kGearPxW, kGearPxH) || !mk(a.batteryOverlay, kGearPxW, kGearPxH) ||
+        !mk(a.postureOverlay, kPosturePxW, kGearPxH) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
         !mk(a.highlight, 8, 8)) {
         return false;
     }
@@ -446,6 +455,65 @@ void updateBatteryOverlay(App& a) {
     a.font.draw(c, 96, sub.empty() ? 26 : 10, pct, sub.empty() ? 52 : 44, ui::rgba(230, 232, 238));
     if (!sub.empty()) a.font.draw(c, 96, 64, sub, 26, ui::rgba(138, 146, 163));
     a.batteryOverlay.dirty = true;
+}
+
+// ---- posture badge
+
+/// Estimated load on the cervical spine for a given forward head tilt (Hansraj 2014 model, rough guide).
+float neckLoadKg(float deg) {
+    static const float a[] = {0, 15, 30, 45, 60}, kg[] = {5.0f, 12.2f, 18.1f, 22.2f, 27.2f};
+    deg = std::clamp(deg, 0.f, 60.f);
+    for (int i = 0; i < 4; i++)
+        if (deg <= a[i + 1]) return kg[i] + (kg[i + 1] - kg[i]) * (deg - a[i]) / (a[i + 1] - a[i]);
+    return kg[4];
+}
+
+void updatePosture(App& a, XrTime t) {
+    XrPosef head;
+    if (!headPose(a, t, head)) return;
+    XrVector3f fwd = rotate(head.orientation, {0, 0, -1});
+    float down = -std::asin(std::clamp(fwd.y, -1.f, 1.f)) / kDeg;
+    // Forward offset of the head relative to where it was at the last recenter (anchor origin).
+    const XrPosef& b = a.posture.base;
+    float fwdCm = -rotate(conj(b.orientation), sub(head.position, b.position)).z * 100.f;
+    auto& p = a.posture;
+    // ~1 s smoothing at 72-90 Hz
+    p.downDeg = p.valid ? p.downDeg + (down - p.downDeg) * 0.02f : down;
+    p.forwardCm = p.valid ? p.forwardCm + (fwdCm - p.forwardCm) * 0.02f : fwdCm;
+    p.valid = true;
+
+    // Redraw at most 4x per second, and only when the rounded values change.
+    if (t - p.lastDraw < 250'000'000) return;
+    float deg = std::max(0.f, p.downDeg);
+    int degI = int(std::lround(deg));
+    int cm = int(std::lround(p.forwardCm));
+    std::string key = std::to_string(degI) + "|" + std::to_string(cm);
+    if (key == a.postureText) return;
+    a.postureText = key;
+    p.lastDraw = t;
+
+    const uint32_t ok = ui::rgba(76, 195, 138), warn = ui::rgba(242, 184, 75), bad = ui::rgba(239, 107, 107);
+    uint32_t col = deg < 15 ? ok : (deg < 30 ? warn : bad);
+    ui::Canvas& c = a.postureOverlay.canvas;
+    c.clear(0);
+    c.roundRect({2, 2, kPosturePxW - 4, kGearPxH - 4}, 26, ui::rgba(24, 27, 34));
+    // side-view figure: shoulders at the bottom, neck + head tilted forward by the pitch
+    float sx = 52, sy = 92, neck = 30, r = 13;
+    float ang = std::clamp(p.downDeg, -30.f, 80.f) * kDeg;
+    float hx = sx + std::sin(ang) * (neck + r), hy = sy - std::cos(ang) * (neck + r);
+    c.fill({int(sx) - 20, int(sy), 40, 4}, ui::rgba(138, 146, 163));
+    for (int i = 0; i <= 20; i++) {  // neck line
+        float k = i / 20.f;
+        c.circle(sx + std::sin(ang) * neck * k, sy - std::cos(ang) * neck * k, 2.5f, col);
+    }
+    c.circle(hx, hy, r, col);
+    char line1[64], line2[64];
+    snprintf(line1, sizeof(line1), "下向き %d°", degI);
+    if (cm >= 3) snprintf(line2, sizeof(line2), "首 約%.0fkg・頭 %dcm前", neckLoadKg(deg), cm);
+    else snprintf(line2, sizeof(line2), "首への負担 約%.0fkg（目安）", neckLoadKg(deg));
+    a.font.draw(c, 104, 10, line1, 44, col);
+    a.font.draw(c, 104, 66, line2, 24, ui::rgba(138, 146, 163));
+    a.postureOverlay.dirty = true;
 }
 
 // ---- interaction
@@ -732,7 +800,11 @@ void renderFrame(App& a) {
             updateBatteryOverlay(a);
             a.batteryOverlay.upload();
             if (!a.batteryText.empty())
-                pushQuad(a, L, a.batteryOverlay.swapchain(), kGearPxW, kGearPxH, besideBar(a, (kGearW + 0.015f) / 2), kGearW, kGearH, true, false);
+                pushQuad(a, L, a.batteryOverlay.swapchain(), kGearPxW, kGearPxH, batteryPose(a), kGearW, kGearH, true, false);
+            updatePosture(a, t);
+            a.postureOverlay.upload();
+            if (!a.postureText.empty())
+                pushQuad(a, L, a.postureOverlay.swapchain(), kPosturePxW, kGearPxH, posturePose(a), kPostureW, kGearH, true, false);
             if (a.panelOpen) pushQuad(a, L, a.panel.swapchain(), kPanelPxW, kPanelPxH, a.panelPose, kPanelW, kPanelH, true, true);
 
             XrPosef head;
