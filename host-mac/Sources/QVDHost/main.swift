@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -7,9 +8,62 @@ private let logFormatter: DateFormatter = {
     return f
 }()
 
+/// ~/Library/Logs/QuestVirtualDisplay/host.log (rewritten each launch); "ログを開く" in the menu opens it.
+let logFileURL: URL = {
+    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/QuestVirtualDisplay")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent("host.log")
+}()
+private let logFile: FileHandle? = {
+    FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
+    return try? FileHandle(forWritingTo: logFileURL)
+}()
+private let logLock = NSLock()
+
 func log(_ msg: String) {
-    FileHandle.standardError.write(Data("\(logFormatter.string(from: Date())) \(msg)\n".utf8))
+    let line = Data("\(logFormatter.string(from: Date())) \(msg)\n".utf8)
+    logLock.lock()
+    FileHandle.standardError.write(line)
+    logFile?.write(line)
+    logLock.unlock()
 }
+
+nonisolated(unsafe) var appKeepAlive: Any?
+nonisolated(unsafe) var appKeepAlive2: Any?
+
+/// Launched as "Quest Virtual Display.app": menu bar UI + plug-and-play adb; otherwise the CLI below.
+let runningAsApp = Bundle.main.bundlePath.hasSuffix(".app")
+if runningAsApp {
+    let nsApp = NSApplication.shared
+    nsApp.setActivationPolicy(.accessory)  // menu bar only, no Dock icon
+    let adb = AdbWatcher(port: QVD.defaultPort)
+    let menu = MenuBarController(adb: adb)
+    adb.start()
+    log("Quest Virtual Display (menu bar app)")
+    if !CGPreflightScreenCaptureAccess() {
+        log("Screen Recording permission missing: requesting it")
+        CGRequestScreenCaptureAccess()
+        menu.showPermissionNeeded()
+    } else {
+        let host = App(config: AppConfig.load(), port: QVD.defaultPort, dumpDir: nil, persist: true)
+        Task { @MainActor in
+            do {
+                try await host.start(dashboardPort: QVD.dashboardPort)
+                menu.attach(host)
+            } catch {
+                log("startup failed: \(error)")
+            }
+        }
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler { host.shutdown(); exit(0) }
+        term.resume()
+        appKeepAlive = (host, term)
+    }
+    appKeepAlive2 = (adb, menu)
+    nsApp.run()
+}
+
 
 let usage = """
 usage: qvd-host [options]
