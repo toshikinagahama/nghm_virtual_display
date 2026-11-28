@@ -709,6 +709,9 @@ void renderFrame(App& a) {
                 // Only show the pointer while it points at something (or drags): no permanent laser.
                 if (!h.active || !haveHead) continue;
                 if (h.target == App::HandInput::None && a.grab.hand != hi) continue;
+                // Resting on the lower half of a screen (where you read/work) shouldn't paint a laser over it;
+                // the grab handles are at the top. While the settings panel is open, always show it.
+                if (!a.panelOpen && a.grab.hand != hi && h.target == App::HandInput::Screen && h.v > 0.5f) continue;
                 float len = h.target != App::HandInput::None ? h.hitDist : 1.5f;
                 XrVector3f mid = add(h.origin, mul(h.dir, len / 2));
                 XrVector3f y = h.dir;
