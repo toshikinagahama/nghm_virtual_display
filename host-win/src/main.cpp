@@ -4,6 +4,7 @@
 
 #include <mfapi.h>
 #include <objbase.h>
+#include <timeapi.h>
 
 #include <atomic>
 #include <chrono>
