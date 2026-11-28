@@ -8,6 +8,7 @@ final class DisplayPipeline {
     private weak var server: QVDServer?
     private var virtualDisplay: VirtualDisplay?
     private var capture: ScreenCapture?
+    private var testPattern: TestPattern?
     private var encoder: VideoEncoder?
     private var dumpHandle: FileHandle?
 
@@ -43,7 +44,7 @@ final class DisplayPipeline {
         log("display \(config.id): encoder \(config.codec) \(config.bitrateMbps)Mbps lowLatencyRC=\(encoder!.lowLatency)")
 
         let cap = ScreenCapture(label: "\(config.id)") { [weak self] pb, t in
-            guard let self else { return }
+            guard let self, self.testPattern == nil else { return }
             self.stats.onCapture()
             self.stateLock.lock(); self.lastPixelBuffer = pb; self.stateLock.unlock()
             self.encoder?.encode(pb, captureUs: t)
@@ -52,7 +53,22 @@ final class DisplayPipeline {
         capture = cap
     }
 
+    /// Replace screen capture with synthetic moving content (load test), or go back to capture.
+    func setTestPattern(_ on: Bool) {
+        if on, testPattern == nil {
+            testPattern = TestPattern(width: config.width, height: config.height, fps: config.fps, seed: config.id) { [weak self] pb, t in
+                guard let self else { return }
+                self.stats.onCapture()
+                self.stateLock.lock(); self.lastPixelBuffer = pb; self.stateLock.unlock()
+                self.encoder?.encode(pb, captureUs: t)
+            }
+        } else if !on {
+            testPattern = nil
+        }
+    }
+
     func stop() {
+        testPattern = nil
         capture?.stop()
         capture = nil
         encoder?.invalidate()
