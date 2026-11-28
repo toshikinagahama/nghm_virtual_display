@@ -38,10 +38,12 @@ public:
     bool start(uint16_t port, uint16_t dashPort, bool forceMirror) {
         config_ = AppConfig::load();
         if (forceMirror) config_.mode = "mirror";
-        if (vdd_.open()) qlog("extended displays available (Parsec VDD)");
-        else qlog("Parsec VDD not installed: only mirror mode is available");
-        if (config_.mode == "extended" && !vdd_.available()) {
-            qlog("switching to mirror mode");
+        if (vdd_.open()) qlog("extended displays: Parsec VDD");
+        else qlog("Parsec VDD not installed: extended mode uses secondary monitors / HDMI dummy plugs (%zu connected)",
+                  secondaryMonitors().size());
+        monitorsSeen_ = monitorKey();
+        if (config_.mode == "extended" && !extendedAvailable()) {
+            qlog("no virtual display driver and no secondary monitor: switching to mirror mode");
             config_.mode = "mirror";
         }
 
@@ -62,7 +64,8 @@ public:
         }
         {
             std::lock_guard<std::recursive_mutex> l(mutex_);
-            rebuild(allIds(effective()), int(effective().displays.size()));
+            lastEffective_ = effective();
+            rebuild(allIds(lastEffective_), int(lastEffective_.displays.size()));
         }
         ticker_ = std::thread([this] {
             auto last = std::chrono::steady_clock::now();
@@ -88,10 +91,44 @@ public:
 private:
     // ---- config
 
+    bool usingMonitors() const { return config_.mode == "extended" && !vdd_.available(); }
+    bool extendedAvailable() const { return vdd_.available() || !secondaryMonitors().empty(); }
+    static std::string monitorKey() {
+        std::string k;
+        for (auto& m : secondaryMonitors()) k += narrow(m.name) + ":" + std::to_string(m.width) + "x" + std::to_string(m.height) + ";";
+        return k;
+    }
+
     AppConfig effective() const {
         int w = 1920, h = 1080;
         primaryMonitorName(w, h);
-        return config_.effective(w, h);
+        if (!usingMonitors()) return config_.effective(w, h);
+        // One screen per connected secondary monitor, laid out from the saved settings of the same slot.
+        AppConfig c = config_;
+        auto mons = secondaryMonitors();
+        c.displays.clear();
+        for (size_t i = 0; i < mons.size(); i++) {
+            DisplayConfig d = i < config_.displays.size() ? config_.displays[i] : DisplayConfig{};
+            if (i >= config_.displays.size() && !c.displays.empty()) {
+                const auto& prev = c.displays.back();
+                double span = prev.shape == "curved" ? prev.widthM / prev.radiusM * 180 / M_PI : 2 * std::atan(prev.widthM / 2 / prev.distanceM) * 180 / M_PI;
+                d.yawDeg = prev.yawDeg - span - 2;
+            }
+            d.id = int(i);
+            d.width = mons[i].width & ~1;
+            d.height = mons[i].height & ~1;
+            c.displays.push_back(d);
+        }
+        return c;
+    }
+
+    std::wstring sourceFor(int id) const {
+        if (config_.mode == "mirror") { int w, h; return primaryMonitorName(w, h); }
+        if (usingMonitors()) {
+            auto mons = secondaryMonitors();
+            return id < int(mons.size()) ? mons[size_t(id)].name : L"";
+        }
+        return L"";  // Parsec virtual display
     }
 
     static std::vector<int> allIds(const AppConfig& c) {
@@ -103,13 +140,12 @@ private:
     void rebuild(const std::vector<int>& ids, int trimTo) {
         while (int(pipelines_.size()) > trimTo) pipelines_.pop_back();
         AppConfig eff = effective();
-        const bool mirror = config_.mode == "mirror";
         for (int id : ids) {
             if (id >= int(eff.displays.size())) continue;
             std::unique_ptr<DisplayPipeline> p;
             for (int attempt = 1; attempt <= 3; attempt++) {
                 if (id < int(pipelines_.size())) pipelines_[size_t(id)].reset();
-                p = std::make_unique<DisplayPipeline>(eff.displays[size_t(id)], &server_, &vdd_, mirror);
+                p = std::make_unique<DisplayPipeline>(eff.displays[size_t(id)], &server_, &vdd_, sourceFor(id));
                 if (p->start()) break;
                 qlog("display %d failed to start (attempt %d)", id, attempt);
                 p.reset();
@@ -123,14 +159,14 @@ private:
     void apply(AppConfig next) {
         std::lock_guard<std::recursive_mutex> l(mutex_);
         next = next.sanitized();
-        if (next.mode == "extended" && !vdd_.available()) {
-            qlog("extended mode needs the Parsec Virtual Display Driver; staying in mirror mode");
+        if (next.mode == "extended" && !extendedAvailable()) {
+            qlog("extended mode needs the Parsec VDD or a secondary monitor / HDMI dummy plug; staying in mirror mode");
             next.mode = "mirror";
         }
         AppConfig old = config_;
         config_ = next;
         config_.save();
-        AppConfig oldEff = old.mode == "mirror" ? old.effective(width0(), height0()) : old;
+        AppConfig oldEff = old.mode == "mirror" ? old.effective(width0(), height0()) : lastEffective_;
         AppConfig newEff = effective();
         std::vector<int> changed;
         if (old.mode != next.mode) {
@@ -141,6 +177,7 @@ private:
                 if (d.id >= int(oldEff.displays.size()) || d.needsRebuild(oldEff.displays[size_t(d.id)])) changed.push_back(d.id);
         }
         rebuild(changed, int(newEff.displays.size()));
+        lastEffective_ = newEff;
         sendConfig();
         updateAudio();
         updateBlank();
@@ -163,7 +200,10 @@ private:
         for (size_t i = 0; i < eff.displays.size() && i < pipelines_.size(); i++)
             if (pipelines_[i]) live.push_back(eff.displays[i]);
         eff.displays = live.empty() ? eff.displays : live;
-        return eff.toJson();
+        json::Value v = eff.toJson();
+        // Screens come from physical monitors (or mirroring): the panel can't add/remove them.
+        v.obj["fixedDisplays"] = json::flag(config_.mode == "mirror" || usingMonitors());
+        return v;
     }
 
     void sendConfig() { server_.sendText(qvd::MsgType::Config, json::write(configForQuest())); }
@@ -282,18 +322,29 @@ private:
             d.distanceM = o["distanceM"].number(d.distanceM);
             d.radiusM = o["radiusM"].number(d.radiusM);
             d.heightM = o["heightM"].number(d.heightM);
+        } else if (op == "resolution" && valid && !mirror && usingMonitors()) {
+            // A dummy plug / monitor: change its Windows display mode, then restart that screen.
+            std::wstring dev = sourceFor(id);
+            int w = int(o["width"].number(2560)), h = int(o["height"].number(1440));
+            ParsecVdd::setMode(dev, w, h, 60);
+            std::lock_guard<std::recursive_mutex> l(mutex_);
+            rebuild({id}, int(pipelines_.size()));
+            lastEffective_ = effective();
+            monitorsSeen_ = monitorKey();  // our own mode change, not a hot-plug
+            sendConfig();
+            return;
         } else if (op == "resolution" && valid && !mirror) {
             c.displays[size_t(id)].width = int(o["width"].number(2560));
             c.displays[size_t(id)].height = int(o["height"].number(1440));
         } else if (op == "shape" && valid) {
             c.displays[size_t(id)].shape = o["shape"].string() == "flat" ? "flat" : "curved";
-        } else if (op == "add" && !mirror && c.displays.size() < 4) {
+        } else if (op == "add" && !mirror && !usingMonitors() && c.displays.size() < 4) {
             DisplayConfig d = c.displays.back();
             d.id = int(c.displays.size());
             double span = d.shape == "curved" ? d.widthM / d.radiusM * 180 / M_PI : 2 * std::atan(d.widthM / 2 / d.distanceM) * 180 / M_PI;
             d.yawDeg -= span + 2;
             c.displays.push_back(d);
-        } else if (op == "remove" && valid && !mirror && c.displays.size() > 1) {
+        } else if (op == "remove" && valid && !mirror && !usingMonitors() && c.displays.size() > 1) {
             removeDisplay(id);
             return;
         } else if (op == "audio") {
@@ -421,6 +472,22 @@ private:
             }
         }
         http_.broadcast(msg);
+        // Dummy plug inserted/removed (or its mode changed): rebuild the screens.
+        if (tickCount_ % 5 == 0 && usingMonitors()) {
+            std::string k = monitorKey();
+            if (k != monitorsSeen_) {
+                monitorsSeen_ = k;
+                qlog("secondary monitors changed: %s", k.empty() ? "(none)" : k.c_str());
+                std::thread([this] {
+                    std::lock_guard<std::recursive_mutex> l(mutex_);
+                    pipelines_.clear();
+                    AppConfig eff = effective();
+                    rebuild(allIds(eff), int(eff.displays.size()));
+                    lastEffective_ = eff;
+                    sendConfig();
+                }).detach();
+            }
+        }
         uint64_t t = nowUs();
         server_.send(qvd::MsgType::Ping, 0, &t, 8);
     }
@@ -463,6 +530,8 @@ private:
     std::atomic<uint64_t> audioBytes_{0};
     json::Value hello_, clientStats_;
     bool questShowing_ = false;
+    std::string monitorsSeen_;
+    AppConfig lastEffective_;
     int tickCount_ = 0;
     int sensorCount_ = 0;
     std::thread ticker_;

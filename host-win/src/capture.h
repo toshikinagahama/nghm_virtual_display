@@ -54,3 +54,10 @@ private:
 
 /// GDI device name of the primary monitor and its pixel size.
 std::wstring primaryMonitorName(int& w, int& h);
+
+struct MonitorInfo {
+    std::wstring name;  // "\\.\DISPLAYn"
+    int x = 0, width = 0, height = 0;
+};
+/// Monitors other than the primary one (e.g. HDMI dummy plugs), left to right. Parsec virtual displays excluded.
+std::vector<MonitorInfo> secondaryMonitors();

@@ -22,9 +22,8 @@ void DisplayStats::roll(double s) {
 }
 
 bool DisplayPipeline::start() {
-    if (mirror_) {
-        int w, h;
-        device_ = primaryMonitorName(w, h);
+    if (!existing_.empty()) {
+        device_ = existing_;
     } else {
         if (!vdd_ || !vdd_->available()) {
             qlog("display %d: extended mode needs the Parsec Virtual Display Driver (not installed) - use mirror mode", cfg_.id);

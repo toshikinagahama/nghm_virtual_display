@@ -23,8 +23,10 @@ struct DisplayStats {
 
 class DisplayPipeline {
 public:
-    DisplayPipeline(DisplayConfig cfg, QvdServer* server, ParsecVdd* vdd, bool mirror)
-        : cfg_(cfg), server_(server), vdd_(vdd), mirror_(mirror) {}
+    /// existingMonitor: capture that monitor ("\\.\DISPLAYn": primary when mirroring, or a secondary /
+    /// dummy-plug monitor). Empty: create a Parsec virtual display.
+    DisplayPipeline(DisplayConfig cfg, QvdServer* server, ParsecVdd* vdd, std::wstring existingMonitor)
+        : cfg_(cfg), server_(server), vdd_(vdd), existing_(std::move(existingMonitor)) {}
     ~DisplayPipeline() { stop(); }
 
     bool start();
@@ -48,7 +50,7 @@ private:
     DisplayConfig cfg_;
     QvdServer* server_;
     ParsecVdd* vdd_;
-    bool mirror_;
+    std::wstring existing_;
     std::wstring device_;
     int vddIndex_ = -1;
     DesktopCapture capture_;

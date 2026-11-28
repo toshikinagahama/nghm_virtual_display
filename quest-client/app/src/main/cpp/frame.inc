@@ -340,11 +340,12 @@ void drawPanelImpl(App& a) {
         });
         button({808, y, 176, 60}, "削除", danger, [&a, i] {
             sendControl(a, "{\"op\":\"remove\",\"id\":" + std::to_string(i) + "}");
-        }, n > 1 && !mirror);
+        }, n > 1 && !cfg.fixedDisplays);
         y += 84;
     }
-    button({40, y, 944, 64}, mirror ? "ミラー中はPCの画面は消灯" : "＋ 画面を追加", btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); },
-           n < qvd::kMaxDisplays && !mirror);
+    const char* addLabel = mirror ? "ミラー中はPCの画面は消灯" : (cfg.fixedDisplays ? "画面の数 = つないだモニター/ダミープラグの数" : "＋ 画面を追加");
+    button({40, y, 944, 64}, addLabel, btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); },
+           n < qvd::kMaxDisplays && !cfg.fixedDisplays);
     y += 110;
 
     bool questAudio = cfg.audioOutput == "quest";

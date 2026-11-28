@@ -191,3 +191,27 @@ std::wstring primaryMonitorName(int& w, int& h) {
     h = int(dm.dmPelsHeight);
     return mi.szDevice;
 }
+
+static BOOL CALLBACK collectMonitor(HMONITOR mon, HDC, LPRECT, LPARAM lp) {
+    auto* out = reinterpret_cast<std::vector<MonitorInfo>*>(lp);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi) || (mi.dwFlags & MONITORINFOF_PRIMARY)) return TRUE;
+    // Skip Parsec virtual displays: those are managed by the VDD path.
+    DISPLAY_DEVICEW md{sizeof(md)};
+    for (DWORD j = 0; EnumDisplayDevicesW(mi.szDevice, j, &md, 0); j++)
+        if (wcsstr(md.DeviceID, L"PSCCDD0")) return TRUE;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm);
+    out->push_back({mi.szDevice, int(dm.dmPosition.x), int(dm.dmPelsWidth), int(dm.dmPelsHeight)});
+    return TRUE;
+}
+
+std::vector<MonitorInfo> secondaryMonitors() {
+    std::vector<MonitorInfo> v;
+    EnumDisplayMonitors(nullptr, nullptr, collectMonitor, LPARAM(&v));
+    std::sort(v.begin(), v.end(), [](const MonitorInfo& a, const MonitorInfo& b) { return a.x < b.x; });
+    if (v.size() > 4) v.resize(4);
+    return v;
+}
