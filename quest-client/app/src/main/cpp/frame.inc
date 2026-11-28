@@ -90,6 +90,56 @@ XrPosef gearPose(const App& a) {
 
 // ---- input
 
+bool headPose(App& a, XrTime t, XrPosef& out);
+
+/// Hand tracking as a pointer: pinch (thumb + index) acts like the trigger.
+void updateHandTracking(App& a, int i, XrTime t) {
+    auto& h = a.hands[i];
+    const bool wasPinching = h.pinching;
+    h.pinching = false;
+    h.selectPressed = h.grabPressed = false;
+    h.select = h.grab = false;
+    h.stickY = 0;
+    if (!a.handTrackers[i] || !a.xrLocateHandJointsEXT) return;
+
+    XrHandJointLocationEXT joints[XR_HAND_JOINT_COUNT_EXT];
+    XrHandJointLocationsEXT locs{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+    locs.jointCount = XR_HAND_JOINT_COUNT_EXT;
+    locs.jointLocations = joints;
+    XrHandTrackingAimStateFB aim{XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
+    const bool hasAim = a.has(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
+    if (hasAim) locs.next = &aim;
+    XrHandJointsLocateInfoEXT li{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+    li.baseSpace = a.localSpace;
+    li.time = t;
+    if (XR_FAILED(a.xrLocateHandJointsEXT(a.handTrackers[i], &li, &locs)) || !locs.isActive) return;
+
+    if (hasAim) {
+        if (!(aim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB)) return;
+        // The palm-up "system gesture" belongs to the OS (Meta menu): don't point while it is active.
+        if (aim.status & XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB) return;
+        h.origin = aim.aimPose.position;
+        h.dir = normalize(rotate(aim.aimPose.orientation, {0, 0, -1}));
+        h.pinching = (aim.status & XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB) != 0;
+        // Left palm-up pinch is reported as the menu button.
+        if (i == 0 && (aim.status & XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB)) a.menuPressed = true;
+    } else {
+        // Fallback: ray from an estimated shoulder through the index knuckle; pinch from fingertip distance.
+        XrPosef head;
+        if (!headPose(a, t, head)) return;
+        XrVector3f knuckle = joints[XR_HAND_JOINT_INDEX_PROXIMAL_EXT].pose.position;
+        XrVector3f shoulder = add(head.position, rotate(a.anchor.orientation, {i == 0 ? -0.17f : 0.17f, -0.2f, 0.05f}));
+        h.origin = knuckle;
+        h.dir = normalize(sub(knuckle, shoulder));
+        float pinchDist = length(sub(joints[XR_HAND_JOINT_THUMB_TIP_EXT].pose.position, joints[XR_HAND_JOINT_INDEX_TIP_EXT].pose.position));
+        h.pinching = pinchDist < (wasPinching ? 0.035f : 0.02f);  // hysteresis
+    }
+    h.active = true;
+    h.isHand = true;
+    h.select = h.pinching;
+    h.selectPressed = h.pinching && !wasPinching;
+}
+
 void syncInput(App& a, XrTime t) {
     XrActiveActionSet active{a.actionSet, XR_NULL_PATH};
     XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -109,7 +159,10 @@ void syncInput(App& a, XrTime t) {
     bool on;
     getBool(a.recenterAction, XR_NULL_PATH, on);
     if (on) a.recenterRequested = true;
-    getBool(a.menuAction, XR_NULL_PATH, a.menuPressed);
+    bool menuBtn;
+    getBool(a.menuAction, XR_NULL_PATH, menuBtn);
+    static bool handMenuWas = false;
+    a.menuPressed = false;
 
     for (int i = 0; i < 2; i++) {
         auto& h = a.hands[i];
@@ -121,6 +174,7 @@ void syncInput(App& a, XrTime t) {
             h.origin = loc.pose.position;
             h.dir = normalize(rotate(loc.pose.orientation, {0, 0, -1}));
         }
+        h.isHand = false;
         h.select = getBool(a.selectAction, a.handPaths[i], h.selectPressed);
         h.grab = getBool(a.grabAction, a.handPaths[i], h.grabPressed);
         XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -128,7 +182,12 @@ void syncInput(App& a, XrTime t) {
         gi.subactionPath = a.handPaths[i];
         XrActionStateVector2f st{XR_TYPE_ACTION_STATE_VECTOR2F};
         h.stickY = XR_SUCCEEDED(xrGetActionStateVector2f(a.session, &gi, &st)) && st.isActive ? st.currentState.y : 0;
+        if (!h.active) updateHandTracking(a, i, t);
     }
+    // Hand menu gesture is level-triggered: turn it into a single press.
+    bool handMenu = a.menuPressed;
+    a.menuPressed = menuBtn || (handMenu && !handMenuWas);
+    handMenuWas = handMenu;
 }
 
 /// Re-anchor the layout in front of the user: head position, heading only (ignore pitch/roll).
@@ -242,7 +301,7 @@ void drawPanel(App& a) {
 
     button({40, y, 944, 64}, "画面を正面に戻す", btn, [&a] { a.recenterRequested = true; });
     y += 84;
-    f.draw(c, 40, y, "画面の端をトリガーで掴むと移動、掴んだままスティック上下で前後。", 24, dim);
+    f.draw(c, 40, y, "画面の端をトリガー/指でつまんで移動。前後はスティック/手を前後に。", 24, dim);
     a.panel.dirty = true;
 }
 
@@ -354,7 +413,16 @@ void updateInteraction(App& a, XrTime t) {
             for (auto& s : a.screens) if (s.cfg.id == c.id) s.cfg = c;
             a.grab = App::Grab{};
         } else {
-            a.grab.dist = std::clamp(a.grab.dist + h.stickY * 1.5f * dt, 0.25f, 6.0f);
+            if (h.isHand) {
+                // No thumbstick: moving the hand away from / towards the head pushes / pulls (amplified).
+                XrPosef head;
+                if (headPose(a, t, head)) {
+                    float hd = length(sub(h.origin, head.position));
+                    a.grab.dist = std::clamp(a.grab.startDist + (hd - a.grab.startHandDist) * 4.f, 0.25f, 6.0f);
+                }
+            } else {
+                a.grab.dist = std::clamp(a.grab.dist + h.stickY * 1.5f * dt, 0.25f, 6.0f);
+            }
             XrVector3f v = toAnchor(a, add(h.origin, mul(h.dir, a.grab.dist)));
             float d = std::max(0.3f, length(v));
             float yaw = std::atan2(-v.x, -v.z) - a.grab.offYaw;
@@ -380,6 +448,11 @@ void updateInteraction(App& a, XrTime t) {
             a.grab.hand = i;
             a.grab.screenId = s.cfg.id;
             a.grab.dist = h.hitDist;
+            a.grab.startDist = h.hitDist;
+            {
+                XrPosef head;
+                a.grab.startHandDist = headPose(a, t, head) ? length(sub(h.origin, head.position)) : 0;
+            }
             a.grab.offYaw = hy - cy;
             a.grab.offPitch = hpit - cpit;
             a.grab.cfg = s.cfg;

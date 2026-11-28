@@ -242,7 +242,9 @@ struct App {
     int panelHover = -1;
 
     struct HandInput {
-        bool active = false;          // controller tracked
+        bool active = false;          // controller or tracked hand
+        bool isHand = false;          // input comes from hand tracking (pinch) rather than a controller
+        bool pinching = false;
         XrVector3f origin{}, dir{0, 0, -1};
         bool select = false, grab = false, selectPressed = false, grabPressed = false;
         float stickY = 0;
@@ -257,6 +259,7 @@ struct App {
 
     struct Grab {
         int hand = -1, screenId = -1;
+        float startHandDist = 0, startDist = 0;  // hands: push/pull by moving the hand
         float dist = 0;               // controller -> grabbed point
         float offYaw = 0, offPitch = 0;
         DisplayConfig cfg;            // live layout while dragging
@@ -313,7 +316,7 @@ bool initInstance(App& a) {
     const char* optional[] = {XR_FB_PASSTHROUGH_EXTENSION_NAME, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,
                               XR_EXT_HAND_TRACKING_EXTENSION_NAME, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME,
                               XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
-                              XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME};
+                              XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME, XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME};
     std::vector<const char*> exts;
     for (auto* e : required) {
         if (!available.count(e)) { LOGE("required extension %s missing", e); return false; }
