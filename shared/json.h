@@ -1,6 +1,8 @@
 // Minimal JSON reader/writer, enough for the QVD control messages.
 #pragma once
 #include <cstdlib>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
@@ -135,5 +137,60 @@ private:
 };
 
 inline bool parse(const std::string& s, Value& out) { return Parser(s).parse(out); }
+
+}  // namespace json
+
+// ---------------------------------------------------------------- writer
+
+namespace json {
+
+inline std::string escape(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); o += b; }
+                else o += char(c);
+        }
+    }
+    return o + "\"";
+}
+
+inline std::string write(const Value& v) {
+    switch (v.type) {
+        case Value::Null: return "null";
+        case Value::Bool: return v.b ? "true" : "false";
+        case Value::Number: {
+            char b[32];
+            if (v.num == double((long long)v.num) && std::abs(v.num) < 1e15) snprintf(b, sizeof(b), "%lld", (long long)v.num);
+            else snprintf(b, sizeof(b), "%.6g", v.num);
+            return b;
+        }
+        case Value::String: return escape(v.str);
+        case Value::Array: {
+            std::string o = "[";
+            for (size_t i = 0; i < v.arr.size(); i++) o += (i ? "," : "") + write(v.arr[i]);
+            return o + "]";
+        }
+        case Value::Object: {
+            std::string o = "{";
+            bool first = true;
+            for (auto& [k, x] : v.obj) { o += (first ? "" : ",") + escape(k) + ":" + write(x); first = false; }
+            return o + "}";
+        }
+    }
+    return "null";
+}
+
+inline Value num(double d) { Value v; v.type = Value::Number; v.num = d; return v; }
+inline Value str(const std::string& s) { Value v; v.type = Value::String; v.str = s; return v; }
+inline Value flag(bool b) { Value v; v.type = Value::Bool; v.b = b; return v; }
+inline Value object() { Value v; v.type = Value::Object; return v; }
+inline Value array() { Value v; v.type = Value::Array; return v; }
 
 }  // namespace json

@@ -1,0 +1,56 @@
+// Captures one monitor with DXGI Desktop Duplication (GPU textures, only when something changes),
+// and composites the mouse pointer, which duplication delivers separately.
+#pragma once
+#include <d3d11.h>
+#include <dxgi1_2.h>
+
+#include <atomic>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "common.h"
+
+class DesktopCapture {
+public:
+    using FrameFn = std::function<void(ID3D11Texture2D* bgra, uint64_t captureUs)>;
+    ~DesktopCapture() { stop(); }
+
+    /// gdiName: "\\\\.\\DISPLAYn". Creates the D3D11 device on the adapter that owns that output.
+    bool start(const std::wstring& gdiName, FrameFn onFrame);
+    void stop();
+    /// Re-deliver the last frame (e.g. for a keyframe while the screen is static).
+    void repeatLastFrame();
+
+    ID3D11Device* device() const { return device_.get(); }
+    int width() const { return width_; }
+    int height() const { return height_; }
+
+private:
+    bool createDuplication();
+    void loop();
+    void updatePointerShape(const DXGI_OUTDUPL_FRAME_INFO& fi);
+    void compose(uint64_t t);
+
+    std::wstring gdiName_;
+    FrameFn onFrame_;
+    Com<ID3D11Device> device_;
+    Com<ID3D11DeviceContext> ctx_;
+    Com<IDXGIOutput1> output_;
+    Com<IDXGIOutputDuplication> dup_;
+    Com<ID3D11Texture2D> desktop_, out_, cursorStage_;
+    int width_ = 0, height_ = 0;
+    std::thread thread_;
+    std::atomic<bool> running_{false}, repeat_{false};
+    bool haveFrame_ = false;
+
+    // pointer
+    std::vector<uint8_t> shape_;
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO shapeInfo_{};
+    bool pointerVisible_ = false;
+    POINT pointerPos_{};
+};
+
+/// GDI device name of the primary monitor and its pixel size.
+std::wstring primaryMonitorName(int& w, int& h);

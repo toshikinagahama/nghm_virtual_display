@@ -17,3 +17,5 @@ host-win/out/
 *.h265
 *.hevc
 *.log
+host-win/dist/*.zip
+host-win/dist/qvd-host.exe

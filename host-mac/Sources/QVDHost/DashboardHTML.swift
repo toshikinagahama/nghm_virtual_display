@@ -1,5 +1,5 @@
-// Served at http://127.0.0.1:47801/. Kept as a Swift string so the CLI binary is self-contained.
-// The Windows host serves the same page (copy of this markup).
+// GENERATED from shared/dashboard.html by tools/gen_dashboard.py — edit that file, not this one.
+// Served at http://127.0.0.1:47801/.
 let dashboardHTML = #"""
 <!doctype html>
 <html lang="ja">

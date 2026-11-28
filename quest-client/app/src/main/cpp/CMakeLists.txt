@@ -7,7 +7,7 @@ add_library(native_app_glue STATIC ${ANDROID_NDK}/sources/android/native_app_glu
 target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
 
 add_library(qvd SHARED main.cpp net.cpp decoder.cpp ui.cpp audio.cpp)
-target_include_directories(qvd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../protocol)
+target_include_directories(qvd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../protocol ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../shared)
 # Always optimise: the UI is rasterised on the CPU and debug (-O0) builds drop frames.
 target_compile_options(qvd PRIVATE -Wall -Wno-missing-field-initializers -O2)
 # Keep the NativeActivity entry point from being stripped.
