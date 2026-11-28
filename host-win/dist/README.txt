@@ -8,10 +8,12 @@ Quest Virtual Display - Windows ホスト
                     https://developer.android.com/tools/releases/platform-tools
 
 使い方
-  1. Quest を USB で接続（Quest 側で「USB デバッグを許可」）
-  2. run.bat をダブルクリック
-     -> adb reverse、Quest アプリ起動、ダッシュボード (http://127.0.0.1:47801) を開き、ホストを起動
-  3. 終了は このウィンドウで Ctrl+C（ミュート・画面消灯・仮想ディスプレイを元に戻してから終了）
+  1. qvd-host.exe をダブルクリック -> タスクトレイに常駐（ウィンドウは出ません）
+  2. Quest を USB で接続（初回は Quest 側で「USB デバッグを許可」）
+     -> 自動で adb reverse、Quest アプリのインストール/更新、起動まで行います
+  3. トレイアイコンを右クリック: 状態、ダッシュボード、正面に戻す、表示/音声の切替、
+     Windows の起動時に起動、ログ、終了（終了時にミュート・画面消灯・仮想ディスプレイを元に戻します）
+  （run.bat は旧方式。ログをコンソールで見たいときは qvd-host.exe --console）
 
 表示モード
   ミラーリング     ドライバ不要。メインモニターを Quest に表示し、Quest に映ったのを確認してから PC の画面を黒くする

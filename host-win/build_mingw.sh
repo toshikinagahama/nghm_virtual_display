@@ -9,7 +9,7 @@ x86_64-w64-mingw32-g++ -std=c++20 -O2 -Wall -Wno-unknown-pragmas -Wno-missing-fi
     -D_USE_MATH_DEFINES -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 \
     -I../protocol -I../shared -Ibuild/gen \
     src/*.cpp -o build/qvd-host.exe \
-    -static -static-libgcc -static-libstdc++ \
+    -mwindows -static -static-libgcc -static-libstdc++ \
     -ld3d11 -ldxgi -lmfplat -lmfuuid -lmf -lstrmiids -lole32 -loleaut32 -luuid -lksuser \
     -lws2_32 -lsetupapi -luser32 -lgdi32 -lshell32 -lwinmm
 ls -la build/qvd-host.exe

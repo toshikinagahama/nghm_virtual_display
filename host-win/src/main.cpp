@@ -4,6 +4,7 @@
 
 #include <mfapi.h>
 #include <objbase.h>
+#include <shellapi.h>
 #include <timeapi.h>
 
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "adb.h"
 #include "audio.h"
 #include "blank.h"
 #include "common.h"
@@ -31,7 +33,8 @@ const char* kUsage =
     "usage: qvd-host.exe [options]\n"
     "  --port N            Quest connection port (default 47800)\n"
     "  --dashboard-port N  dashboard port (default 47801), 0 disables it\n"
-    "  --mirror            mirror the primary monitor for this run (no driver needed)\n";
+    "  --mirror            mirror the primary monitor for this run (no driver needed)\n"
+    "  --console           show a console window with the log\n";
 
 class App {
 public:
@@ -79,6 +82,18 @@ public:
         });
         return true;
     }
+
+    /// Same entry point as a CONTROL message from the Quest (runs on its own thread).
+    void control(const std::string& jsonText) {
+        json::Value v;
+        if (json::parse(jsonText, v)) std::thread([this, v] { handleControl(v); }).detach();
+    }
+    void recenter() { server_.send(qvd::MsgType::Recenter, 0, nullptr, 0); }
+    std::string mode() { std::lock_guard<std::recursive_mutex> l(mutex_); return config_.mode; }
+    std::string audioOutput() { std::lock_guard<std::recursive_mutex> l(mutex_); return config_.audioOutput; }
+    /// One-line summary for the tray tooltip / menu (UTF-8).
+    std::string status() { std::lock_guard<std::recursive_mutex> l(mutex_); return status_; }
+    std::string questBattery() { std::lock_guard<std::recursive_mutex> l(mutex_); return battery_; }
 
     /// Undo everything that outlives the process' visible state: mute, blanking, virtual displays.
     void shutdown() {
@@ -462,6 +477,20 @@ private:
             snap.obj["platform"] = str("windows");
             sensorCount_ = 0;
             msg = write(snap);
+            // Tray text
+            if (server_.connected()) {
+                double fps = 0, lat = -1;
+                for (auto& d : displays.arr) { fps = std::max(fps, d["sendFps"].number()); lat = std::max(lat, d["latencyMs"].number(-1)); }
+                status_ = "Quest: 接続中 · 画面" + std::to_string(displays.arr.size()) + "枚";
+                if (fps > 0.5) status_ += " · " + std::to_string(int(fps + 0.5)) + "fps";
+                if (lat >= 0) status_ += " · 遅延" + std::to_string(int(lat + 0.5)) + "ms";
+            } else {
+                status_ = "Quest: 未接続";
+            }
+            battery_.clear();
+            if (clientStats_.type == Value::Object && clientStats_["batteryPct"].number(-1) >= 0)
+                battery_ = "Questの電池 " + std::to_string(int(clientStats_["batteryPct"].number())) + "%" +
+                           (clientStats_["charging"].boolean(false) ? "（充電中）" : "");
             // Every 5 s, a one-line health report per display for remote debugging via the log file.
             if (++tickCount_ % 5 == 0 && server_.connected()) {
                 for (size_t i = 0; i < pipelines_.size(); i++) {
@@ -548,6 +577,7 @@ private:
     std::atomic<uint64_t> audioBytes_{0};
     json::Value hello_, clientStats_;
     bool questShowing_ = false;
+    std::string status_ = "Quest: 未接続", battery_;
     std::string monitorsSeen_;
     std::string notice_;  // shown in the Quest settings panel (why a request could not be applied)
     AppConfig lastEffective_;
@@ -557,6 +587,146 @@ private:
 };
 
 App* gApp = nullptr;
+AdbWatcher* gAdb = nullptr;
+
+// ---------------------------------------------------------------- tray icon
+
+constexpr UINT WM_TRAY = WM_APP + 1;
+enum : UINT { ID_DASH = 100, ID_RECENTER, ID_EXT, ID_MIRROR, ID_AUDIO_PC, ID_AUDIO_QUEST, ID_STARTUP, ID_LOG, ID_QUIT };
+NOTIFYICONDATAW gNid{};
+UINT gTaskbarCreated = 0;
+const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const wchar_t* kRunValue = L"QuestVirtualDisplay";
+
+std::wstring exePath() {
+    wchar_t p[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, p, MAX_PATH);
+    return std::wstring(p, n);
+}
+
+bool startupEnabled() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    bool on = RegQueryValueExW(k, kRunValue, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+    RegCloseKey(k);
+    return on;
+}
+
+void setStartup(bool on) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (on) {
+        std::wstring v = L"\"" + exePath() + L"\"";  // per-user, no admin rights needed
+        RegSetValueExW(k, kRunValue, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
+    } else {
+        RegDeleteValueW(k, kRunValue);
+    }
+    RegCloseKey(k);
+}
+
+void addTrayIcon(HWND hwnd) {
+    gNid.cbSize = sizeof(gNid);
+    gNid.hWnd = hwnd;
+    gNid.uID = 1;
+    gNid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    gNid.uCallbackMessage = WM_TRAY;
+    gNid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    if (!gNid.hIcon) gNid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy(gNid.szTip, L"Quest Virtual Display");
+    Shell_NotifyIconW(NIM_ADD, &gNid);
+}
+
+void updateTip() {
+    std::wstring tip = L"Quest Virtual Display\n" + widen(gApp->status());
+    wcsncpy(gNid.szTip, tip.c_str(), 127);
+    gNid.szTip[127] = 0;
+    gNid.uFlags = NIF_TIP;
+    Shell_NotifyIconW(NIM_MODIFY, &gNid);
+}
+
+void openUrl(const std::wstring& u) { ShellExecuteW(nullptr, L"open", u.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+
+void showMenu(HWND hwnd) {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(gApp->status()).c_str());
+    std::string bat = gApp->questBattery();
+    if (!bat.empty()) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(bat).c_str());
+    if (gAdb) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(gAdb->status()).c_str());
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_DASH, L"ダッシュボードを開く");
+    AppendMenuW(m, MF_STRING, ID_RECENTER, L"画面を正面に戻す");
+    HMENU mode = CreatePopupMenu();
+    bool mirror = gApp->mode() == "mirror";
+    AppendMenuW(mode, MF_STRING | (mirror ? 0 : MF_CHECKED), ID_EXT, L"拡張ディスプレイ");
+    AppendMenuW(mode, MF_STRING | (mirror ? MF_CHECKED : 0), ID_MIRROR, L"ミラーリング（PCの画面は消灯）");
+    AppendMenuW(m, MF_POPUP, UINT_PTR(mode), L"表示");
+    HMENU audio = CreatePopupMenu();
+    bool quest = gApp->audioOutput() == "quest";
+    AppendMenuW(audio, MF_STRING | (quest ? 0 : MF_CHECKED), ID_AUDIO_PC, L"PCのスピーカー");
+    AppendMenuW(audio, MF_STRING | (quest ? MF_CHECKED : 0), ID_AUDIO_QUEST, L"Quest");
+    AppendMenuW(m, MF_POPUP, UINT_PTR(audio), L"音声");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (startupEnabled() ? MF_CHECKED : 0), ID_STARTUP, L"Windows の起動時に起動");
+    AppendMenuW(m, MF_STRING, ID_LOG, L"ログを開く");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_QUIT, L"終了");
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);  // required so the menu closes when clicking elsewhere
+    UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+    DestroyMenu(m);
+    switch (cmd) {
+        case ID_DASH: openUrl(L"http://127.0.0.1:47801"); break;
+        case ID_RECENTER: gApp->recenter(); break;
+        case ID_EXT: gApp->control(R"({"op":"mode","value":"extended"})"); break;
+        case ID_MIRROR: gApp->control(R"({"op":"mode","value":"mirror"})"); break;
+        case ID_AUDIO_PC: gApp->control(R"({"op":"audio","output":"mac"})"); break;
+        case ID_AUDIO_QUEST: gApp->control(R"({"op":"audio","output":"quest"})"); break;
+        case ID_STARTUP: setStartup(!startupEnabled()); break;
+        case ID_LOG: {
+            std::wstring p = exePath();
+            openUrl(p.substr(0, p.find_last_of(L"\\/") + 1) + L"qvd-host.log");
+            break;
+        }
+        case ID_QUIT: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
+    }
+}
+
+LRESULT CALLBACK trayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == gTaskbarCreated) { addTrayIcon(hwnd); return 0; }  // Explorer restarted
+    switch (msg) {
+        case WM_TRAY:
+            if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) showMenu(hwnd);
+            else if (LOWORD(lp) == WM_LBUTTONDBLCLK) openUrl(L"http://127.0.0.1:47801");
+            return 0;
+        case WM_TIMER: updateTip(); return 0;
+        case WM_QUERYENDSESSION: return TRUE;
+        case WM_ENDSESSION:
+        case WM_CLOSE:
+            qlog("shutting down");
+            Shell_NotifyIconW(NIM_DELETE, &gNid);
+            gApp->shutdown();
+            ExitProcess(0);
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void runTray() {
+    gTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = trayProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"QvdTray";
+    RegisterClassW(&wc);
+    HWND hwnd = CreateWindowW(L"QvdTray", L"Quest Virtual Display", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
+    addTrayIcon(hwnd);
+    SetTimer(hwnd, 1, 1000, nullptr);
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+}
 
 BOOL WINAPI onConsoleEvent(DWORD) {
     qlog("shutting down");
@@ -568,15 +738,23 @@ BOOL WINAPI onConsoleEvent(DWORD) {
 
 int main(int argc, char** argv) {
     uint16_t port = qvd::kDefaultPort, dashPort = qvd::kDashboardPort;
-    bool mirror = false;
+    bool mirror = false, console = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { if (i + 1 >= argc) { fputs(kUsage, stderr); exit(2); } return argv[++i]; };
         if (a == "--port") port = uint16_t(std::stoi(next()));
         else if (a == "--dashboard-port") dashPort = uint16_t(std::stoi(next()));
         else if (a == "--mirror") mirror = true;
+        else if (a == "--console") console = true;
         else { fputs(kUsage, stderr); return a == "-h" || a == "--help" ? 0 : 2; }
     }
+    // Only one host at a time (it owns the ports, the virtual displays and the mute state).
+    CreateMutexW(nullptr, TRUE, L"QuestVirtualDisplayHost");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        MessageBoxW(nullptr, L"Quest Virtual Display はすでに起動しています（タスクトレイ）。", L"Quest Virtual Display", MB_ICONINFORMATION);
+        return 0;
+    }
+    if (console && AllocConsole()) { freopen("CONOUT$", "w", stderr); SetConsoleOutputCP(CP_UTF8); }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);  // real pixel sizes
     // Don't let Windows' power throttling (EcoQoS) slow us down, and keep the PC awake while streaming.
     PROCESS_POWER_THROTTLING_STATE pt{};
@@ -596,6 +774,13 @@ int main(int argc, char** argv) {
     gApp = &app;
     SetConsoleCtrlHandler(onConsoleEvent, TRUE);
     qlog("Quest Virtual Display host (Windows)");
-    if (!app.start(port, dashPort, mirror)) return 1;
-    for (;;) Sleep(1000);
+    if (!app.start(port, dashPort, mirror)) {
+        MessageBoxW(nullptr, L"起動できませんでした。qvd-host.log を確認してください。", L"Quest Virtual Display", MB_ICONERROR);
+        return 1;
+    }
+    static AdbWatcher adb(port);  // plug-and-play: adb reverse + install + launch when a Quest is plugged in
+    gAdb = &adb;
+    adb.start();
+    runTray();
+    return 0;
 }
