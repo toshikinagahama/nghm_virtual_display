@@ -110,7 +110,8 @@ void LoopbackAudio::loop() {
 
 namespace OutputMute {
 // Every active render endpoint (speakers, headphones, monitor audio...) -> its mute state before we muted it.
-static std::vector<std::pair<std::wstring, BOOL>> gSaved;
+struct SavedState { std::wstring id; BOOL muted; float volume; };
+static std::vector<SavedState> gSaved;
 static bool gMuted = false;
 
 static Com<IMMDeviceCollection> renderDevices(Com<IMMDeviceEnumerator>& en) {
@@ -147,11 +148,17 @@ void mute() {
         auto vol = volumeOf(dev.get());
         if (!vol) { qlog("mute: output %u has no volume control", i); continue; }
         BOOL was = FALSE, now = FALSE;
+        float level = 0, nowLevel = 0;
         vol->GetMute(&was);
+        vol->GetMasterVolumeLevelScalar(&level);
+        // Some drivers (seen on a Surface) ignore the mute flag, so also take the volume to 0.
         HRESULT h = vol->SetMute(TRUE, nullptr);
+        HRESULT hv = vol->SetMasterVolumeLevelScalar(0.0f, nullptr);
         vol->GetMute(&now);
-        gSaved.push_back({wid, was});
-        qlog("mute: output %u %s: was muted=%d, SetMute %s, now muted=%d", i, narrow(wid).c_str(), int(was), hr(h).c_str(), int(now));
+        vol->GetMasterVolumeLevelScalar(&nowLevel);
+        gSaved.push_back({wid, was, level});
+        qlog("mute: output %u %s: was muted=%d vol=%.0f%% -> SetMute %s, SetVolume %s, now muted=%d vol=%.0f%%", i,
+             narrow(wid).c_str(), int(was), level * 100, hr(h).c_str(), hr(hv).c_str(), int(now), nowLevel * 100);
     }
     qlog("PC outputs muted (%u device(s)); audio goes to the Quest", n);
 }
@@ -162,10 +169,13 @@ void restore() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     Com<IMMDeviceEnumerator> en;
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(en.put()));
-    for (auto& [id, was] : gSaved) {
+    for (auto& st : gSaved) {
         Com<IMMDevice> dev;
-        if (en && SUCCEEDED(en->GetDevice(id.c_str(), dev.put())))
-            if (auto vol = volumeOf(dev.get())) vol->SetMute(was, nullptr);
+        if (en && SUCCEEDED(en->GetDevice(st.id.c_str(), dev.put())))
+            if (auto vol = volumeOf(dev.get())) {
+                vol->SetMasterVolumeLevelScalar(st.volume, nullptr);
+                vol->SetMute(st.muted, nullptr);
+            }
     }
     gSaved.clear();
     qlog("PC outputs restored");
