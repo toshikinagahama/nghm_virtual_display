@@ -253,6 +253,19 @@ struct App {
     ui::Font font;
     bool overlaysReady = false;
     ui::Overlay panel, gear, highlight, cursor, laser;
+    // Host mouse pointer, drawn over the video (CURSOR / CURSOR_SHAPE). Written by the network thread.
+    static constexpr int kHostCursorPx = 128;
+    ui::Overlay hostCursor;
+    struct HostCursor {
+        int channel = -1;  // display the pointer is on, -1 = none
+        int x = 0, y = 0;
+        bool shapeDirty = false;
+        int w = 0, h = 0, hotX = 0, hotY = 0;
+        std::vector<uint32_t> px;
+    };
+    std::mutex hostCursorMutex;
+    HostCursor hostCursorNet;            // network thread -> main
+    int hcW = 0, hcH = 0, hcHotX = 0, hcHotY = 0;  // shape currently in hostCursor (main thread)
     bool panelOpen = false;
     XrPosef panelPose{{0, 0, 0, 1}, {0, 0, -0.8f}};
     struct Button { ui::Rect r; std::function<void()> action; bool enabled = true; };
@@ -703,6 +716,29 @@ void onMessage(qvd::MsgType type, uint8_t channel, std::vector<uint8_t>& p) {
             }
             break;
         }
+        case qvd::MsgType::Cursor:
+            if (p.size() >= sizeof(qvd::CursorState)) {
+                qvd::CursorState cs;
+                memcpy(&cs, p.data(), sizeof(cs));
+                std::lock_guard<std::mutex> lock(a.hostCursorMutex);
+                auto& c = a.hostCursorNet;
+                if (cs.visible) { c.channel = channel; c.x = cs.x; c.y = cs.y; }
+                else if (c.channel == channel) c.channel = -1;
+            }
+            break;
+        case qvd::MsgType::CursorShape:
+            if (p.size() >= sizeof(qvd::CursorShapeHeader)) {
+                qvd::CursorShapeHeader h;
+                memcpy(&h, p.data(), sizeof(h));
+                if (h.w == 0 || h.h == 0 || h.w > 256 || h.h > 256 || p.size() < sizeof(h) + size_t(h.w) * h.h * 4) break;
+                std::lock_guard<std::mutex> lock(a.hostCursorMutex);
+                auto& c = a.hostCursorNet;
+                c.w = h.w; c.h = h.h; c.hotX = h.hotX; c.hotY = h.hotY;
+                c.px.resize(size_t(h.w) * h.h);
+                memcpy(c.px.data(), p.data() + sizeof(h), c.px.size() * 4);
+                c.shapeDirty = true;
+            }
+            break;
         default:
             break;
     }
@@ -712,7 +748,7 @@ void sendHello(App& a) {
     char buf[512];
     snprintf(buf, sizeof(buf),
              "{\"proto\":%d,\"device\":\"Quest\",\"maxDecoders\":%d,\"codecs\":[\"hevc\",\"h264\"],"
-             "\"refreshHz\":%.0f,\"eyeTracking\":%s,\"handTracking\":%s,\"passthrough\":%s}",
+             "\"refreshHz\":%.0f,\"eyeTracking\":%s,\"handTracking\":%s,\"passthrough\":%s,\"cursorOverlay\":true}",
              qvd::kVersion, qvd::kMaxDisplays, a.refreshHz, a.eyeGazeSupported ? "true" : "false",
              a.handTrackers[0] ? "true" : "false", a.passthroughLayer ? "true" : "false");
     a.conn.sendText(qvd::MsgType::Hello, buf);

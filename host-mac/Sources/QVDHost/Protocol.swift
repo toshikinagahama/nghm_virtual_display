@@ -24,6 +24,8 @@ enum QVD {
         case videoFrame = 0x11
         case frameAck = 0x12
         case audio = 0x13
+        case cursor = 0x14
+        case cursorShape = 0x15
         case sensor = 0x20
     }
 

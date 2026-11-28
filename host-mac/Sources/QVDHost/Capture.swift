@@ -10,6 +10,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue: DispatchQueue
     private let onFrame: (CVPixelBuffer, UInt64) -> Void
     private(set) var running = false
+    private var cfg: SCStreamConfiguration?
 
     init(label: String, onFrame: @escaping (CVPixelBuffer, UInt64) -> Void) {
         queue = DispatchQueue(label: "qvd.capture.\(label)", qos: .userInteractive)
@@ -17,7 +18,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// The virtual display can take a moment to show up in SCShareableContent, so retry.
-    func start(displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int) async throws {
+    func start(displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int, showsCursor: Bool = true) async throws {
         var scDisplay: SCDisplay?
         for _ in 0..<100 {  // up to 10 s: macOS can be slow to publish a new display
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -35,7 +36,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange  // NV12: encoder input without conversion
         cfg.colorSpaceName = CGColorSpace.itur_709
         cfg.queueDepth = 5
-        cfg.showsCursor = true
+        cfg.showsCursor = showsCursor
         cfg.capturesAudio = false
         cfg.scalesToFit = false
 
@@ -43,7 +44,15 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await stream.startCapture()
         self.stream = stream
+        self.cfg = cfg
         running = true
+    }
+
+    /// The Quest draws the pointer itself when it can (lower latency), so leave it out of the video.
+    func setShowsCursor(_ on: Bool) {
+        guard let stream, let cfg, cfg.showsCursor != on else { return }
+        cfg.showsCursor = on
+        stream.updateConfiguration(cfg) { err in if let err { log("capture: cursor setting failed: \(err)") } }
     }
 
     func stop() {

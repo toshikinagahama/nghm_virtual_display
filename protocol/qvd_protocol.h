@@ -27,6 +27,8 @@ enum class MsgType : uint8_t {
     VideoFrame = 0x11,
     FrameAck = 0x12,
     Audio = 0x13,
+    Cursor = 0x14,       // binary CursorState, channel = display; drawn by the Quest over the video
+    CursorShape = 0x15,  // binary CursorShapeHeader + premultiplied RGBA (R,G,B,A bytes), channel = display
     Sensor = 0x20,
 };
 
@@ -50,6 +52,19 @@ struct FrameAck {
     uint32_t decodeUs;
 };
 static_assert(sizeof(FrameAck) == 12, "frame ack must be 12 bytes");
+
+// The host captures without the pointer and sends it separately, so it skips encode/decode latency.
+struct CursorState {
+    int32_t x, y;      // hotspot position in the display's stream pixels
+    uint8_t visible;   // 0 = pointer is not on this display
+};
+static_assert(sizeof(CursorState) == 9, "cursor state must be 9 bytes");
+
+struct CursorShapeHeader {
+    uint16_t w, h;        // bitmap size in stream pixels (at most 256)
+    uint16_t hotX, hotY;  // hotspot within the bitmap
+};
+static_assert(sizeof(CursorShapeHeader) == 8, "cursor shape header must be 8 bytes");
 
 struct SensorSampleHeader {
     uint16_t kind;

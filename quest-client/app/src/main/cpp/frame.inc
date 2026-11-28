@@ -419,7 +419,7 @@ bool initOverlays(App& a) {
     auto mk = [&](ui::Overlay& o, int w, int h) { return o.create(a.session, a.xrCreateSwapchainAndroidSurfaceKHR, a.env, w, h); };
     if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, kGearPxW, kGearPxH) || !mk(a.batteryOverlay, kGearPxW, kGearPxH) ||
         !mk(a.postureOverlay, kPosturePxW, kGearPxH) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
-        !mk(a.highlight, 8, 8)) {
+        !mk(a.highlight, 8, 8) || !mk(a.hostCursor, App::kHostCursorPx, App::kHostCursorPx)) {
         return false;
     }
     drawStaticOverlays(a);
@@ -792,6 +792,58 @@ void pushGeom(App& a, LayerList& L, XrSwapchain sc, int pw, int ph, const Screen
     L.layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&L.cylinders.back()));
 }
 
+/// Host pointer as a small quad lying on the screen surface at the pointer position.
+void pushHostCursor(App& a, LayerList& L) {
+    int ch, x, y;
+    {
+        std::lock_guard<std::mutex> lock(a.hostCursorMutex);
+        auto& c = a.hostCursorNet;
+        if (c.shapeDirty) {
+            // Fit the bitmap into the square canvas (downscale only if larger), top-left aligned.
+            const int N = App::kHostCursorPx;
+            const int S = std::max(c.w, c.h);
+            const float k = S > N ? float(S) / N : 1.f;
+            ui::Canvas& cv = a.hostCursor.canvas;
+            cv.clear(0);
+            uint32_t* dst = cv.data();
+            for (int py = 0; py < N; py++) {
+                int sy = int(py * k);
+                if (sy >= c.h) break;
+                for (int px = 0; px < N; px++) {
+                    int sx = int(px * k);
+                    if (sx >= c.w) break;
+                    dst[py * N + px] = c.px[size_t(sy) * c.w + sx];
+                }
+            }
+            a.hostCursor.dirty = true;
+            a.hcW = c.w; a.hcH = c.h; a.hcHotX = c.hotX; a.hcHotY = c.hotY;
+            c.shapeDirty = false;
+        }
+        ch = c.channel; x = c.x; y = c.y;
+    }
+    if (ch < 0 || a.hcW == 0) return;
+    for (auto& s : a.screens) {
+        if (!s.swapchain || s.cfg.id != ch) continue;
+        const DisplayConfig& c = a.grab.screenId == s.cfg.id ? a.grab.cfg : s.cfg;
+        ScreenGeom g = geometry(a, c);
+        const float side = float(App::kHostCursorPx) * std::max(1.f, float(std::max(a.hcW, a.hcH)) / App::kHostCursorPx);
+        // Centre of the (square) canvas in stream pixels, then in u,v.
+        float u = (x - a.hcHotX + side / 2) / float(c.width);
+        float v = (y - a.hcHotY + side / 2) / float(c.height);
+        float sideM = side / float(c.width) * g.w;
+        XrPosef local;
+        if (!g.curved) {
+            local = {{0, 0, 0, 1}, {(u - 0.5f) * g.w, (0.5f - v) * g.h, 0.002f}};
+        } else {
+            float th = (u - 0.5f) * g.angle, r = g.radius - 0.002f;
+            local = {quatAxis(0, 1, 0, -th), {r * std::sin(th), (0.5f - v) * g.h, -r * std::cos(th)}};
+        }
+        a.hostCursor.upload();
+        pushQuad(a, L, a.hostCursor.swapchain(), App::kHostCursorPx, App::kHostCursorPx, composePose(g.pose, local), sideM, sideM, true, false);
+        return;
+    }
+}
+
 void renderFrame(App& a) {
     XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState fs{XR_TYPE_FRAME_STATE};
@@ -848,6 +900,8 @@ void renderFrame(App& a) {
             }
             pushGeom(a, L, s.swapchain, c.width, c.height, g, false, true);
         }
+
+        if (a.overlaysReady) pushHostCursor(a, L);
 
         if (a.overlaysReady) {
             a.gear.upload();

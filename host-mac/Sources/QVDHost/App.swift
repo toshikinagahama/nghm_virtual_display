@@ -21,6 +21,9 @@ final class App {
     private var audio: AudioCapture?
     private var audioStarting = false
     private var audioBytes = 0
+    private lazy var cursor = CursorTracker(server: server)
+    /// The connected Quest draws the pointer itself (HELLO cursorOverlay).
+    private var cursorOverlay = false
 
     init(config: AppConfig, port: UInt16, dumpDir: URL?, persist: Bool) {
         self.config = config
@@ -32,7 +35,7 @@ final class App {
     func start(dashboardPort: UInt16?) async throws {
         server.onConnect = { [weak self] in DispatchQueue.main.async { self?.clientConnected() } }
         server.onDisconnect = { [weak self] in
-            DispatchQueue.main.async { self?.hello = nil; self?.clientStats = nil; self?.updateAudio(); self?.updateBlank() }
+            DispatchQueue.main.async { self?.hello = nil; self?.clientStats = nil; self?.updateAudio(); self?.updateBlank(); self?.setCursorOverlay(false) }
         }
         server.onMessage = { [weak self] m in self?.handle(m) }
         try server.start()
@@ -115,6 +118,25 @@ final class App {
             }
             pipelines[id].requestKeyframe()
         }
+        updateCursor()
+    }
+
+    private func setCursorOverlay(_ on: Bool) {
+        cursorOverlay = on
+        updateCursor()
+    }
+
+    /// Pointer goes as CURSOR messages (and out of the video) only to a Quest that can draw it.
+    private func updateCursor() {
+        for p in pipelines { p.hideCursor = cursorOverlay }
+        if cursorOverlay {
+            cursor.setTargets(pipelines.compactMap { p in
+                p.displayID.map { CursorTracker.Target(channel: p.channel, displayID: $0, width: p.config.width, height: p.config.height) }
+            })
+            cursor.start()
+        } else {
+            cursor.stop()
+        }
     }
 
     private func configJSON() -> [String: Any] {
@@ -183,7 +205,7 @@ final class App {
         case .hello:
             let obj = try? JSONSerialization.jsonObject(with: m.payload) as? [String: Any]
             log("hello from Quest: \(String(decoding: m.payload, as: UTF8.self))")
-            DispatchQueue.main.async { self.hello = obj }
+            DispatchQueue.main.async { self.hello = obj; self.setCursorOverlay(obj?["cursorOverlay"] as? Bool ?? false) }
         case .stats:
             let obj = try? JSONSerialization.jsonObject(with: m.payload) as? [String: Any]
             DispatchQueue.main.async { self.clientStats = obj }

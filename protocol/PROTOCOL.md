@@ -30,6 +30,8 @@
 | 0x11 | VIDEO_FRAME | H→Q | `u64 captureTimeUs, u32 flags, Annex-B NAL...`（flags bit0 = keyframe） |
 | 0x12 | FRAME_ACK | Q→H | `u64 captureTimeUs, u32 decodeUs`（表示した画面のフレーム毎。ホスト時計だけで遅延を計測できる） |
 | 0x13 | AUDIO | H→Q | `u64 captureTimeUs` + 48 kHz ステレオ s16le インターリーブ PCM（音声出力先が Quest のときだけ） |
+| 0x14 | CURSOR | H→Q | `i32 x, i32 y, u8 visible`（ホットスポット位置、ストリーム画素）。Quest が `cursorOverlay:true` を HELLO で名乗ったときだけ。ホストはポインタ抜きでキャプチャする |
+| 0x15 | CURSOR_SHAPE | H→Q | `u16 w, h, hotX, hotY` + `w×h` の乗算済み RGBA（バイト順 R,G,B,A）。形かディスプレイが変わったとき |
 | 0x20 | SENSOR | Q→H | `u16 count` + `count × Sample` |
 
 ### JSON: Hello

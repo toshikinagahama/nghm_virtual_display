@@ -22,6 +22,10 @@ final class DisplayPipeline {
     var displayID: UInt32? { mirrorDisplayID ?? virtualDisplay?.displayID }
     /// When set, capture this existing display (mirroring) instead of creating a virtual one.
     private let mirrorDisplayID: CGDirectDisplayID?
+    /// Leave the pointer out of the video (the Quest overlays it from CURSOR messages).
+    var hideCursor = false {
+        didSet { if hideCursor != oldValue { capture?.setShowsCursor(!hideCursor); requestKeyframe() } }
+    }
 
     init(config: DisplayConfig, server: QVDServer, dumpDir: URL?, mirror: CGDirectDisplayID? = nil) {
         self.config = config
@@ -61,7 +65,7 @@ final class DisplayPipeline {
             self.stateLock.lock(); self.lastPixelBuffer = pb; self.stateLock.unlock()
             self.encoder?.encode(pb, captureUs: t)
         }
-        try await cap.start(displayID: sourceID, width: config.width, height: config.height, fps: config.fps)
+        try await cap.start(displayID: sourceID, width: config.width, height: config.height, fps: config.fps, showsCursor: !hideCursor)
         capture = cap
     }
 
