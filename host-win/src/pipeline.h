@@ -45,6 +45,16 @@ public:
     std::pair<int, int> takeFrameCounts() { return {capture_.realFrames.exchange(0), capture_.repeatFrames.exchange(0)}; }
     DisplayStats stats;
 
+    // Pointer overlay: the Quest draws the pointer from CURSOR messages, so it skips encode/decode latency.
+    void setPointerOverlay(bool on) { capture_.setDrawPointer(!on); }
+    RECT desktopRect() const { return capture_.desktopRect(); }
+    /// Latest pointer shape as a CURSOR_SHAPE payload; serial changes with each new shape (0 = none yet).
+    int cursorShape(std::vector<uint8_t>* payload) {
+        std::lock_guard<std::mutex> l(shapeMutex_);
+        if (payload) *payload = shape_;
+        return shapeSerial_;
+    }
+
 private:
     void onFrame(ID3D11Texture2D* tex, uint64_t t);
     void onEncoded(EncodedFrame&& f);
@@ -59,4 +69,7 @@ private:
     std::unique_ptr<MfEncoder> encoder_;
     std::mutex stateMutex_;
     bool waitingForKeyframe_ = true;
+    std::mutex shapeMutex_;
+    std::vector<uint8_t> shape_;
+    int shapeSerial_ = 0;
 };

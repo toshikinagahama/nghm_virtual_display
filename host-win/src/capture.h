@@ -23,6 +23,14 @@ public:
     /// Re-deliver the last frame (e.g. for a keyframe while the screen is static).
     void repeatLastFrame();
 
+    /// false: leave the pointer out of the video (the Quest draws it from CURSOR messages).
+    void setDrawPointer(bool on);
+    /// Called on the capture thread with each new pointer shape: premultiplied RGBA (R,G,B,A bytes).
+    using ShapeFn = std::function<void(std::vector<uint8_t>&& rgba, int w, int h, int hotX, int hotY)>;
+    ShapeFn onShape;
+    /// This monitor's rectangle in virtual-desktop (physical) pixels.
+    RECT desktopRect() const { return rect_; }
+
     ID3D11Device* device() const { return device_.get(); }
     int width() const { return width_; }
     int height() const { return height_; }
@@ -32,6 +40,7 @@ private:
     void loop();
     void updatePointerShape(const DXGI_OUTDUPL_FRAME_INFO& fi);
     void compose(uint64_t t);
+    void emitShape();
 
     std::wstring gdiName_;
     FrameFn onFrame_;
@@ -41,6 +50,8 @@ private:
     Com<IDXGIOutputDuplication> dup_;
     Com<ID3D11Texture2D> desktop_, out_, cursorStage_;
     int width_ = 0, height_ = 0;
+    RECT rect_{};
+    std::atomic<bool> drawPointer_{true};
     std::thread thread_;
     std::atomic<bool> running_{false}, repeat_{false};
     int flushRepeats_ = 0;  // re-send the last frame a couple of times so encoders that hold one frame let it out

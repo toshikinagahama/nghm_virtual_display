@@ -17,6 +17,7 @@ bool DesktopCapture::start(const std::wstring& gdiName, FrameFn onFrame) {
             DXGI_OUTPUT_DESC d;
             out->GetDesc(&d);
             if (_wcsicmp(d.DeviceName, gdiName.c_str()) == 0) {
+                rect_ = d.DesktopCoordinates;
                 output_ = out.as<IDXGIOutput1>();
                 break;
             }
@@ -73,6 +74,10 @@ void DesktopCapture::stop() {
 
 void DesktopCapture::repeatLastFrame() { repeat_ = true; }
 
+void DesktopCapture::setDrawPointer(bool on) {
+    if (drawPointer_.exchange(on) != on) repeat_ = true;  // re-send the picture with/without the pointer
+}
+
 void DesktopCapture::loop() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     while (running_) {
@@ -109,7 +114,7 @@ void DesktopCapture::loop() {
         }
         updatePointerShape(fi);
         dup_->ReleaseFrame();
-        bool pointerMoved = fi.LastMouseUpdateTime.QuadPart != 0;
+        bool pointerMoved = fi.LastMouseUpdateTime.QuadPart != 0 && drawPointer_;
         if (haveFrame_ && (desktopChanged || pointerMoved || repeat_.exchange(false))) {
             realFrames++;
             compose(t);
@@ -126,13 +131,48 @@ void DesktopCapture::updatePointerShape(const DXGI_OUTDUPL_FRAME_INFO& fi) {
     if (fi.PointerShapeBufferSize == 0) return;
     shape_.resize(fi.PointerShapeBufferSize);
     UINT need = 0;
-    if (FAILED(dup_->GetFramePointerShape(UINT(shape_.size()), shape_.data(), &need, &shapeInfo_))) shape_.clear();
+    if (FAILED(dup_->GetFramePointerShape(UINT(shape_.size()), shape_.data(), &need, &shapeInfo_))) { shape_.clear(); return; }
+    emitShape();
+}
+
+/// Converts the DXGI pointer shape to premultiplied RGBA. Inverting (XOR) pixels can't be expressed with alpha,
+/// so they become opaque black, which reads well on the usual light backgrounds.
+void DesktopCapture::emitShape() {
+    if (!onShape || shape_.empty()) return;
+    const bool mono = shapeInfo_.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME;
+    const int w = int(shapeInfo_.Width), h = int(mono ? shapeInfo_.Height / 2 : shapeInfo_.Height);
+    if (w <= 0 || h <= 0 || w > 256 || h > 256) return;
+    std::vector<uint8_t> out(size_t(w) * h * 4, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint8_t* o = &out[(size_t(y) * w + x) * 4];
+            uint32_t argb = 0;  // straight-alpha 0xAARRGGBB
+            if (mono) {
+                const uint8_t bit = uint8_t(0x80 >> (x % 8));
+                bool andBit = shape_[size_t(y) * shapeInfo_.Pitch + x / 8] & bit;
+                bool xorBit = shape_[size_t(y + h) * shapeInfo_.Pitch + x / 8] & bit;
+                if (!andBit) argb = xorBit ? 0xFFFFFFFFu : 0xFF000000u;
+                else if (xorBit) argb = 0xFF000000u;  // invert
+            } else {
+                uint32_t s = reinterpret_cast<const uint32_t*>(shape_.data() + size_t(y) * shapeInfo_.Pitch)[x];
+                if (shapeInfo_.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR) argb = s;
+                else if (!(s >> 24)) argb = s | 0xFF000000u;          // masked colour: replace
+                else if (s & 0xFFFFFFu) argb = 0xFF000000u;           // XOR with a colour: invert-ish
+            }
+            uint32_t a = argb >> 24;
+            o[0] = uint8_t(((argb >> 16) & 0xFF) * a / 255);
+            o[1] = uint8_t(((argb >> 8) & 0xFF) * a / 255);
+            o[2] = uint8_t((argb & 0xFF) * a / 255);
+            o[3] = uint8_t(a);
+        }
+    }
+    onShape(std::move(out), w, h, int(shapeInfo_.HotSpot.x), int(shapeInfo_.HotSpot.y));
 }
 
 /// out = desktop + pointer. The pointer is blended on the CPU over a small staging copy of its area.
 void DesktopCapture::compose(uint64_t t) {
     ctx_->CopyResource(out_.get(), desktop_.get());
-    if (pointerVisible_ && !shape_.empty()) {
+    if (drawPointer_ && pointerVisible_ && !shape_.empty()) {
         const bool mono = shapeInfo_.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME;
         int cw = int(shapeInfo_.Width), ch = int(mono ? shapeInfo_.Height / 2 : shapeInfo_.Height);
         int x0 = std::max(0, int(pointerPos_.x)), y0 = std::max(0, int(pointerPos_.y));

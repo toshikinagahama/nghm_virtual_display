@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <memory>
 #include <mutex>
@@ -57,6 +58,7 @@ public:
             hello_ = json::Value{};
             clientStats_ = json::Value{};
             questShowing_ = false;
+            setCursorOverlay(false);
             updateAudio();
             updateBlank();
         };
@@ -167,8 +169,67 @@ private:
                 p.reset();
                 Sleep(1000);
             }
+            if (p) p->setPointerOverlay(cursorOverlay_);
             if (id < int(pipelines_.size())) pipelines_[size_t(id)] = std::move(p);
             else pipelines_.push_back(std::move(p));
+        }
+        cursorReset_ = true;
+    }
+
+    // ---- pointer overlay
+
+    void setCursorOverlay(bool on) {
+        cursorOverlay_ = on;
+        for (auto& p : pipelines_) if (p) p->setPointerOverlay(on);
+        cursorReset_ = true;
+        if (on && !cursorThreadStarted_) { cursorThreadStarted_ = true; std::thread([this] { cursorLoop(); }).detach(); }
+    }
+
+    /// Polls the pointer at ~240 Hz and sends CURSOR (on change) and CURSOR_SHAPE (new shape / new display).
+    void cursorLoop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        timeBeginPeriod(1);
+        int lastCh = -1, lastX = INT_MIN, lastY = INT_MIN, sentShapeCh = -1, sentShapeSerial = -1;
+        std::vector<uint8_t> shape;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::microseconds(4000));
+            if (!cursorOverlay_ || !server_.connected()) { lastCh = -1; sentShapeCh = -1; continue; }
+            if (cursorReset_.exchange(false)) { lastCh = -1; lastX = INT_MIN; sentShapeCh = -1; }
+            CURSORINFO ci{sizeof(ci)};
+            bool showing = GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING);
+            int ch = -1, x = 0, y = 0, shapeSerial = 0;
+            {
+                std::lock_guard<std::recursive_mutex> l(mutex_);
+                for (size_t i = 0; showing && i < pipelines_.size(); i++) {
+                    auto& p = pipelines_[i];
+                    if (!p) continue;
+                    RECT r = p->desktopRect();
+                    if (ci.ptScreenPos.x < r.left || ci.ptScreenPos.x >= r.right || ci.ptScreenPos.y < r.top || ci.ptScreenPos.y >= r.bottom) continue;
+                    ch = int(i);
+                    // Stream size = captured size, but scale anyway in case they ever differ.
+                    x = int((ci.ptScreenPos.x - r.left) * int64_t(p->width()) / std::max<LONG>(1, r.right - r.left));
+                    y = int((ci.ptScreenPos.y - r.top) * int64_t(p->height()) / std::max<LONG>(1, r.bottom - r.top));
+                    shapeSerial = p->cursorShape(nullptr);
+                    if (ch != sentShapeCh || shapeSerial != sentShapeSerial) shapeSerial = p->cursorShape(&shape);
+                    break;
+                }
+            }
+            if (ch != lastCh && lastCh >= 0) {
+                qvd::CursorState cs{0, 0, 0};
+                server_.send(qvd::MsgType::Cursor, uint8_t(lastCh), &cs, sizeof(cs));
+            }
+            if (ch < 0) { lastCh = -1; continue; }
+            if ((ch != sentShapeCh || shapeSerial != sentShapeSerial) && shapeSerial > 0 && !shape.empty()) {
+                if (server_.send(qvd::MsgType::CursorShape, uint8_t(ch), shape.data(), shape.size())) {
+                    sentShapeCh = ch;
+                    sentShapeSerial = shapeSerial;
+                }
+            }
+            if (ch != lastCh || x != lastX || y != lastY) {
+                qvd::CursorState cs{x, y, 1};
+                server_.send(qvd::MsgType::Cursor, uint8_t(ch), &cs, sizeof(cs));
+                lastCh = ch; lastX = x; lastY = y;
+            }
         }
     }
 
@@ -303,7 +364,11 @@ private:
             case qvd::MsgType::Hello: {
                 qlog("hello from Quest: %.*s", int(p.size()), reinterpret_cast<const char*>(p.data()));
                 json::Value v;
-                if (json::parse(std::string(p.begin(), p.end()), v)) { std::lock_guard<std::recursive_mutex> l(mutex_); hello_ = v; }
+                if (json::parse(std::string(p.begin(), p.end()), v)) {
+                    std::lock_guard<std::recursive_mutex> l(mutex_);
+                    hello_ = v;
+                    setCursorOverlay(v["cursorOverlay"].boolean());
+                }
                 break;
             }
             case qvd::MsgType::Stats: {
@@ -576,6 +641,8 @@ private:
     std::unique_ptr<LoopbackAudio> audio_;
     std::atomic<uint64_t> audioBytes_{0};
     json::Value hello_, clientStats_;
+    std::atomic<bool> cursorOverlay_{false}, cursorReset_{true};
+    bool cursorThreadStarted_ = false;
     bool questShowing_ = false;
     std::string status_ = "Quest: 未接続", battery_;
     std::string monitorsSeen_;

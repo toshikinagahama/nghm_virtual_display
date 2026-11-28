@@ -32,6 +32,14 @@ bool DisplayPipeline::start() {
         device_ = vdd_->addDisplay(cfg_.width, cfg_.height, cfg_.fps, vddIndex_);
         if (device_.empty()) return false;
     }
+    capture_.onShape = [this](std::vector<uint8_t>&& rgba, int w, int h, int hx, int hy) {
+        qvd::CursorShapeHeader hd{uint16_t(w), uint16_t(h), uint16_t(hx), uint16_t(hy)};
+        std::lock_guard<std::mutex> l(shapeMutex_);
+        shape_.resize(sizeof(hd) + rgba.size());
+        memcpy(shape_.data(), &hd, sizeof(hd));
+        memcpy(shape_.data() + sizeof(hd), rgba.data(), rgba.size());
+        shapeSerial_++;
+    };
     if (!capture_.start(device_, [this](ID3D11Texture2D* t, uint64_t us) { onFrame(t, us); })) return false;
     encoder_ = std::make_unique<MfEncoder>();
     if (!encoder_->init(capture_.device(), capture_.width(), capture_.height(), cfg_.fps, cfg_.bitrateMbps, cfg_.codec != "h264",
