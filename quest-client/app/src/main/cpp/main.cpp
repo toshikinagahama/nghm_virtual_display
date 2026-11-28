@@ -255,6 +255,8 @@ struct App {
         enum Target { None, Screen, Panel, Gear } target = None;
         int screen = -1;
         bool onEdge = false;
+        bool nearTop = false;         // just outside a screen's upper half: still show the laser
+        float nearDist = 0;
         float hitDist = 0, u = 0, v = 0;
         XrVector3f hitPoint{};
     } hands[2];

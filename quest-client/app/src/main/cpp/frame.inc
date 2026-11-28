@@ -43,7 +43,7 @@ ScreenGeom geometry(const App& a, const DisplayConfig& c) {
 }
 
 /// Ray against a screen/quad. Returns the distance along the ray (or -1) and u,v in [0,1] with v=0 at the top.
-float hitGeom(const ScreenGeom& g, XrVector3f o, XrVector3f d, float& u, float& v) {
+float hitGeom(const ScreenGeom& g, XrVector3f o, XrVector3f d, float& u, float& v, bool clip = true) {
     XrQuaternionf qi = conj(g.pose.orientation);
     XrVector3f lo = rotate(qi, sub(o, g.pose.position)), ld = rotate(qi, d);
     if (!g.curved) {
@@ -53,7 +53,7 @@ float hitGeom(const ScreenGeom& g, XrVector3f o, XrVector3f d, float& u, float& 
         XrVector3f p = add(lo, mul(ld, t));
         u = p.x / g.w + 0.5f;
         v = 0.5f - p.y / g.h;
-        return (u >= 0 && u <= 1 && v >= 0 && v <= 1) ? t : -1;
+        return (!clip || (u >= 0 && u <= 1 && v >= 0 && v <= 1)) ? t : -1;
     }
     // Cylinder x^2 + z^2 = r^2 around local Y; the controller is inside it, so take the far root.
     float A = ld.x * ld.x + ld.z * ld.z, B = 2 * (lo.x * ld.x + lo.z * ld.z), C = lo.x * lo.x + lo.z * lo.z - g.radius * g.radius;
@@ -64,7 +64,7 @@ float hitGeom(const ScreenGeom& g, XrVector3f o, XrVector3f d, float& u, float& 
     XrVector3f p = add(lo, mul(ld, t));
     u = std::atan2(p.x, -p.z) / g.angle + 0.5f;
     v = 0.5f - p.y / g.h;
-    return (u >= 0 && u <= 1 && v >= 0 && v <= 1) ? t : -1;
+    return (!clip || (u >= 0 && u <= 1 && v >= 0 && v <= 1)) ? t : -1;
 }
 
 ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
@@ -443,6 +443,7 @@ void updateInteraction(App& a, XrTime t) {
         h.target = App::HandInput::None;
         h.screen = -1;
         h.onEdge = false;
+        h.nearTop = false;
         if (!h.active) continue;
         float best = 1e9f, u, v;
         auto consider = [&](App::HandInput::Target tgt, const ScreenGeom& g, int screen) {
@@ -465,6 +466,20 @@ void updateInteraction(App& a, XrTime t) {
         for (size_t i = 0; i < a.screens.size(); i++) {
             const DisplayConfig& c = a.grab.screenId == a.screens[i].cfg.id ? a.grab.cfg : a.screens[i].cfg;
             consider(App::HandInput::Screen, geometry(a, c), int(i));
+        }
+        if (h.target == App::HandInput::None) {
+            // Pointing slightly outside a screen near its top (margin 15 cm): laser only, no cursor.
+            const float m = 0.15f;
+            for (const auto& s : a.screens) {
+                const DisplayConfig& c = a.grab.screenId == s.cfg.id ? a.grab.cfg : s.cfg;
+                ScreenGeom g = geometry(a, c);
+                float d = hitGeom(g, h.origin, h.dir, u, v, false);
+                if (d > 0 && u > -m / g.w && u < 1 + m / g.w && v > -m / g.h && v <= 0.5f) {
+                    h.nearTop = true;
+                    h.nearDist = d;
+                    break;
+                }
+            }
         }
         if (h.target == App::HandInput::Panel) {
             int px = int(h.u * kPanelPxW), py = int(h.v * kPanelPxH);
@@ -708,11 +723,11 @@ void renderFrame(App& a) {
                 auto& h = a.hands[hi];
                 // Only show the pointer while it points at something (or drags): no permanent laser.
                 if (!h.active || !haveHead) continue;
-                if (h.target == App::HandInput::None && a.grab.hand != hi) continue;
+                if (h.target == App::HandInput::None && a.grab.hand != hi && !h.nearTop) continue;
                 // Resting on the lower half of a screen (where you read/work) shouldn't paint a laser over it;
                 // the grab handles are at the top. While the settings panel is open, always show it.
                 if (!a.panelOpen && a.grab.hand != hi && h.target == App::HandInput::Screen && h.v > 0.5f) continue;
-                float len = h.target != App::HandInput::None ? h.hitDist : 1.5f;
+                float len = h.target != App::HandInput::None ? h.hitDist : (h.nearTop ? h.nearDist : 1.5f);
                 XrVector3f mid = add(h.origin, mul(h.dir, len / 2));
                 XrVector3f y = h.dir;
                 XrVector3f zc = sub(head.position, mid);
