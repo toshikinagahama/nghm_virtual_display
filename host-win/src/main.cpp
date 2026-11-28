@@ -467,12 +467,17 @@ private:
                 for (size_t i = 0; i < pipelines_.size(); i++) {
                     if (!pipelines_[i]) { qlog("status #%zu: not running", i); continue; }
                     const Value& d = displays.arr.size() > i ? displays.arr[i] : Value{};
-                    qlog("status #%zu: cap %.0f enc %.0f sent %.0f fps, drop %.0f, %.1f Mbps, lat %.0f ms | %s", i,
-                         d["captureFps"].number(), d["encodeFps"].number(), d["sendFps"].number(), d["dropped"].number(),
-                         d["mbps"].number(), d["latencyMs"].number(-1), pipelines_[i]->encoderDebug().c_str());
+                    auto [real, rep] = pipelines_[i]->takeFrameCounts();
+                    qlog("status #%zu: changes %.0f/s (+%.0f flush) enc %.0f sent %.0f fps, drop %.0f, %.1f Mbps, lat %.0f ms, enc %.1f ms | %s", i,
+                         real / 5.0, rep / 5.0, d["encodeFps"].number(), d["sendFps"].number(), d["dropped"].number(),
+                         d["mbps"].number(), d["latencyMs"].number(-1), d["encodeMs"].number(), pipelines_[i]->encoderDebug().c_str());
                 }
                 if (audio_) qlog("audio: streaming to Quest, capture peak %d/32767, PC output %s", audio_->takePeak(),
                                  OutputMute::checkAndEnforce().c_str());
+                SYSTEM_POWER_STATUS ps{};
+                if (GetSystemPowerStatus(&ps))
+                    qlog("power: %s, battery %d%%, battery saver %s", ps.ACLineStatus == 1 ? "AC" : "battery",
+                         ps.BatteryLifePercent == 255 ? -1 : int(ps.BatteryLifePercent), (ps.SystemStatusFlag & 1) ? "ON" : "off");
                 if (clientStats_.type == Value::Object) {
                     std::string q;
                     for (const auto& d : clientStats_["displays"].arr)
@@ -573,6 +578,14 @@ int main(int argc, char** argv) {
         else { fputs(kUsage, stderr); return a == "-h" || a == "--help" ? 0 : 2; }
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);  // real pixel sizes
+    // Don't let Windows' power throttling (EcoQoS) slow us down, and keep the PC awake while streaming.
+    PROCESS_POWER_THROTTLING_STATE pt{};
+    pt.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    pt.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    pt.StateMask = 0;  // 0 = throttling off
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof(pt));
+    SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
     WSADATA wsa;

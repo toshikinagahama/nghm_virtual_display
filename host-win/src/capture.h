@@ -44,6 +44,8 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false}, repeat_{false};
     int flushRepeats_ = 0;  // re-send the last frame a couple of times so encoders that hold one frame let it out
+public:
+    std::atomic<int> realFrames{0}, repeatFrames{0};  // for the log: desktop changes vs flush repeats
     bool haveFrame_ = false;
 
     // pointer

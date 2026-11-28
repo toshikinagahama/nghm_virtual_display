@@ -41,6 +41,8 @@ public:
     std::string deviceName() const { return narrow(device_); }
     std::string encoderName() const { return encoder_ ? encoder_->name() : ""; }
     std::string encoderDebug() const { return encoder_ ? encoder_->debugState() : "no encoder"; }
+    /// Desktop changes / flush repeats since the last call.
+    std::pair<int, int> takeFrameCounts() { return {capture_.realFrames.exchange(0), capture_.repeatFrames.exchange(0)}; }
     DisplayStats stats;
 
 private:

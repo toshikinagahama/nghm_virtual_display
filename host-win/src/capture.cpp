@@ -84,13 +84,17 @@ void DesktopCapture::loop() {
         }
         DXGI_OUTDUPL_FRAME_INFO fi;
         Com<IDXGIResource> res;
-        HRESULT h = dup_->AcquireNextFrame(16, &fi, res.put());
+        // Right after a change wait only 2 ms before pushing a flush frame (Intel's encoder holds one frame).
+        HRESULT h = dup_->AcquireNextFrame(flushRepeats_ > 0 ? 2 : 16, &fi, res.put());
         if (h == DXGI_ERROR_WAIT_TIMEOUT) {
             // Some hardware encoders (e.g. Intel's MFT) keep one frame inside until the next input. When the screen
             // stops changing, push the same picture again (nearly free to encode) so the last real one comes out.
             bool flush = flushRepeats_ > 0;
             if (flush) flushRepeats_--;
-            if ((repeat_.exchange(false) || flush) && haveFrame_) compose(nowUs());
+            if ((repeat_.exchange(false) || flush) && haveFrame_) {
+                repeatFrames++;
+                compose(nowUs());
+            }
             continue;
         }
         if (h == DXGI_ERROR_ACCESS_LOST || h == DXGI_ERROR_INVALID_CALL) { dup_.reset(); continue; }
@@ -107,6 +111,7 @@ void DesktopCapture::loop() {
         dup_->ReleaseFrame();
         bool pointerMoved = fi.LastMouseUpdateTime.QuadPart != 0;
         if (haveFrame_ && (desktopChanged || pointerMoved || repeat_.exchange(false))) {
+            realFrames++;
             compose(t);
             flushRepeats_ = 2;
         }
