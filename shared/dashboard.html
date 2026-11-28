@@ -71,7 +71,7 @@
     <section>
       <h2>設定</h2>
       <div class="row">
-        <div><label>表示モード</label><select id="mode"><option value="extended">拡張ディスプレイ</option><option value="mirror">ミラーリング（Macの画面は消灯）</option></select></div>
+        <div><label>表示モード</label><select id="mode"><option value="extended">拡張ディスプレイ</option><option value="mirror">ミラーリング（PCの画面は消灯）</option></select></div>
         <div></div>
       </div>
       <div class="row">
@@ -79,7 +79,7 @@
         <div><label>背景</label><select id="background"><option value="passthrough">パススルー</option><option value="dark">暗い部屋</option></select></div>
       </div>
       <div class="row">
-        <div><label>音声の出力先</label><select id="audioOutput"><option value="mac">Macのスピーカー</option><option value="quest">Quest</option></select></div>
+        <div><label>音声の出力先</label><select id="audioOutput"><option value="mac">PCのスピーカー</option><option value="quest">Quest</option></select></div>
         <div><label>手で操作（ハンドトラッキング）</label><select id="handInput"><option value="false">オフ</option><option value="true">オン</option></select></div>
       </div>
       <div class="row">
@@ -159,7 +159,7 @@ es.onmessage = (e) => {
       `</div></div>`;
   }).join('');
   if (s.audio) document.getElementById('audioState').textContent =
-    s.audio.streaming ? `Questへ送信中 ${Math.round(s.audio.kbps)} kbps（Macはミュート）` : (s.audio.output === 'quest' ? 'Quest接続待ち' : 'Macで再生');
+    s.audio.streaming ? `Questへ送信中 ${Math.round(s.audio.kbps)} kbps（PCはミュート）` : (s.audio.output === 'quest' ? 'Quest接続待ち' : 'PCで再生');
   // Settings changed from inside the headset: refresh the form unless the user is editing it.
   if (cfg && !document.activeElement.closest('#cfgDisplays, select')) fetch('/api/config').then(r => r.json()).then(c => {
     if (JSON.stringify(c) !== JSON.stringify(cfg)) { cfg = c; renderCfg(); }

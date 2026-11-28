@@ -320,7 +320,7 @@ void drawPanelImpl(App& a) {
     y += 90;
     for (int i = 0; i < n; i++) {
         const DisplayConfig d = cfg.displays[size_t(i)];
-        f.draw(c, 40, y + 10, mirror ? "Mac画面" : "画面 " + std::to_string(i + 1), 32, text);
+        f.draw(c, 40, y + 10, mirror ? "PC画面" : "画面 " + std::to_string(i + 1), 32, text);
         int ri = resIndex(d);
         auto setRes = [&a, i](int idx) {
             const Res& r = kResolutions[(idx + kResCount) % kResCount];
@@ -343,13 +343,13 @@ void drawPanelImpl(App& a) {
         }, n > 1 && !mirror);
         y += 84;
     }
-    button({40, y, 944, 64}, mirror ? "ミラー中はMacの画面は消灯" : "＋ 画面を追加", btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); },
+    button({40, y, 944, 64}, mirror ? "ミラー中はPCの画面は消灯" : "＋ 画面を追加", btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); },
            n < qvd::kMaxDisplays && !mirror);
     y += 110;
 
     bool questAudio = cfg.audioOutput == "quest";
     f.draw(c, 40, y + 12, "音声", 32, text);
-    button({200, y, 380, 64}, "Macのスピーカー", questAudio ? btn : sel, [&a] { sendControl(a, "{\"op\":\"audio\",\"output\":\"mac\"}"); });
+    button({200, y, 380, 64}, "PCのスピーカー", questAudio ? btn : sel, [&a] { sendControl(a, "{\"op\":\"audio\",\"output\":\"mac\"}"); });
     button({604, y, 380, 64}, "Quest", questAudio ? sel : btn, [&a] { sendControl(a, "{\"op\":\"audio\",\"output\":\"quest\"}"); });
     y += 90;
 
