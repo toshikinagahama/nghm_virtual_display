@@ -1,12 +1,16 @@
 // Hardware video decoder for one screen. Output goes straight into the OpenXR Android surface swapchain.
+//
+// Threading: frames arrive on the network thread, codec callbacks on MediaCodec's looper. mutex_ only
+// guards our own queues; no AMediaCodec call is ever made while holding it, because MediaCodec calls
+// can wait on the same looper that is delivering a callback blocked on mutex_.
 #pragma once
 #include <media/NdkMediaCodec.h>
 
 #include <android/native_window.h>
 
-#include <atomic>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -34,13 +38,12 @@ public:
 private:
     struct Frame {
         uint64_t captureUs;
-        bool key;
         std::vector<uint8_t> data;
     };
+    using CodecPtr = std::shared_ptr<AMediaCodec>;
 
-    AMediaCodec* createCodec(const uint8_t* csd, size_t len);  // without mutex_
-    AMediaCodec* detachCodec();                                // with mutex_; caller releases the result
-    void pump();  // must hold mutex_
+    CodecPtr createCodec(const uint8_t* csd, size_t len);
+    void pump();  // without mutex_
     void requestKeyframe();
 
     static void onInputAvailable(AMediaCodec*, void* ud, int32_t index);
@@ -55,7 +58,7 @@ private:
     Connection* conn_;
 
     std::mutex mutex_;
-    AMediaCodec* codec_ = nullptr;
+    CodecPtr codec_;
     std::vector<uint8_t> csd_;
     std::deque<int32_t> freeInputs_;
     std::deque<Frame> pending_;

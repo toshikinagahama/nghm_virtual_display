@@ -408,13 +408,14 @@ bool createScreen(App& a, Screen& s, const DisplayConfig& cfg) {
     s.cfg = cfg;
     XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     sci.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-    sci.format = 0;  // ignored for Android surface swapchains
-    sci.sampleCount = 1;
+    // Android surface swapchains: the Meta runtime rejects non-zero format/sample/face/array/mip.
+    sci.format = 0;
+    sci.sampleCount = 0;
     sci.width = uint32_t(cfg.width);
     sci.height = uint32_t(cfg.height);
-    sci.faceCount = 1;
-    sci.arraySize = 1;
-    sci.mipCount = 1;
+    sci.faceCount = 0;
+    sci.arraySize = 0;
+    sci.mipCount = 0;
     jobject surface = nullptr;
     XrResult r = a.xrCreateSwapchainAndroidSurfaceKHR(a.session, &sci, &s.swapchain, &surface);
     if (XR_FAILED(r) || !surface) {
