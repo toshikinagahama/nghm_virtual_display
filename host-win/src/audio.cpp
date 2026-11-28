@@ -180,4 +180,31 @@ void restore() {
     gSaved.clear();
     qlog("PC outputs restored");
 }
+
+std::string checkAndEnforce() {
+    if (!gMuted) return "not muted";
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Com<IMMDeviceEnumerator> en;
+    CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(en.put()));
+    std::string out;
+    for (auto& st : gSaved) {
+        Com<IMMDevice> dev;
+        if (!en || FAILED(en->GetDevice(st.id.c_str(), dev.put()))) { out += "[gone]"; continue; }
+        auto vol = volumeOf(dev.get());
+        if (!vol) continue;
+        BOOL m = FALSE;
+        float v = 0;
+        vol->GetMute(&m);
+        vol->GetMasterVolumeLevelScalar(&v);
+        char b[96];
+        snprintf(b, sizeof(b), "[muted=%d vol=%.0f%%]", int(m), v * 100);
+        out += b;
+        if (!m || v > 0.001f) {
+            vol->SetMute(TRUE, nullptr);
+            vol->SetMasterVolumeLevelScalar(0.0f, nullptr);
+            out += " (was turned back up -> re-muted)";
+        }
+    }
+    return out;
+}
 }  // namespace OutputMute

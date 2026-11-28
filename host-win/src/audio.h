@@ -1,6 +1,7 @@
 // System audio -> Quest: WASAPI loopback of the default output, converted to 48 kHz stereo s16.
 #pragma once
 #include <atomic>
+#include <string>
 #include <functional>
 #include <thread>
 #include <vector>
@@ -28,4 +29,7 @@ private:
 namespace OutputMute {
 void mute();
 void restore();
+/// Re-reads every muted output; re-applies mute/volume 0 if something (e.g. an OEM audio utility)
+/// turned it back up. Returns a short description for the log.
+std::string checkAndEnforce();
 }
