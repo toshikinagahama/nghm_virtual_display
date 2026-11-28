@@ -48,9 +48,9 @@ std::wstring widen(const std::string& s) {
 }
 
 std::string hr(HRESULT h) {
-    char buf[512] = {};
-    FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, DWORD(h), 0, buf, sizeof(buf), nullptr);
-    std::string m(buf);
+    wchar_t buf[512] = {};
+    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, DWORD(h), 0, buf, 512, nullptr);
+    std::string m = narrow(buf);  // UTF-8, so Japanese messages aren't garbled in the log
     while (!m.empty() && (m.back() == '\n' || m.back() == '\r')) m.pop_back();
     char head[32];
     snprintf(head, sizeof(head), "0x%08lx", (unsigned long)h);

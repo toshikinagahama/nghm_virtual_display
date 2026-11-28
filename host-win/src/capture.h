@@ -43,6 +43,7 @@ private:
     int width_ = 0, height_ = 0;
     std::thread thread_;
     std::atomic<bool> running_{false}, repeat_{false};
+    int flushRepeats_ = 0;  // re-send the last frame a couple of times so encoders that hold one frame let it out
     bool haveFrame_ = false;
 
     // pointer
@@ -61,3 +62,5 @@ struct MonitorInfo {
 };
 /// Monitors other than the primary one (e.g. HDMI dummy plugs), left to right. Parsec virtual displays excluded.
 std::vector<MonitorInfo> secondaryMonitors();
+void logDisplayDevices();  // every adapter output + attached monitor, for the log
+bool extendDesktop();      // Win+P "Extend"; no admin rights needed

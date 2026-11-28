@@ -151,7 +151,7 @@ void mute() {
         HRESULT h = vol->SetMute(TRUE, nullptr);
         vol->GetMute(&now);
         gSaved.push_back({wid, was});
-        qlog("mute: output %u %s -> SetMute %s, now muted=%d", i, narrow(wid).c_str(), hr(h).c_str(), int(now));
+        qlog("mute: output %u %s: was muted=%d, SetMute %s, now muted=%d", i, narrow(wid).c_str(), int(was), hr(h).c_str(), int(now));
     }
     qlog("PC outputs muted (%u device(s)); audio goes to the Quest", n);
 }

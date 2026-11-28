@@ -41,6 +41,7 @@ public:
         if (vdd_.open()) qlog("extended displays: Parsec VDD");
         else qlog("Parsec VDD not installed: extended mode uses secondary monitors / HDMI dummy plugs (%zu connected)",
                   secondaryMonitors().size());
+        logDisplayDevices();
         monitorsSeen_ = monitorKey();
         if (config_.mode == "extended" && !extendedAvailable()) {
             qlog("no virtual display driver and no secondary monitor: switching to mirror mode");
@@ -159,9 +160,19 @@ private:
     void apply(AppConfig next) {
         std::lock_guard<std::recursive_mutex> l(mutex_);
         next = next.sanitized();
+        notice_.clear();
         if (next.mode == "extended" && !extendedAvailable()) {
-            qlog("extended mode needs the Parsec VDD or a secondary monitor / HDMI dummy plug; staying in mirror mode");
-            next.mode = "mirror";
+            // A plug may be connected but duplicated (or not part of the desktop): try Win+P "Extend" first.
+            logDisplayDevices();
+            if (extendDesktop()) {
+                for (int i = 0; i < 20 && secondaryMonitors().empty(); i++) Sleep(250);
+                monitorsSeen_ = monitorKey();
+            }
+            if (!extendedAvailable()) {
+                qlog("extended mode needs the Parsec VDD or a secondary monitor / HDMI dummy plug; staying in mirror mode");
+                notice_ = "拡張にできません：ダミープラグ（またはサブモニター）が見つかりません";
+                next.mode = "mirror";
+            }
         }
         AppConfig old = config_;
         config_ = next;
@@ -203,6 +214,7 @@ private:
         json::Value v = eff.toJson();
         // Screens come from physical monitors (or mirroring): the panel can't add/remove them.
         v.obj["fixedDisplays"] = json::flag(config_.mode == "mirror" || usingMonitors());
+        if (!notice_.empty()) v.obj["notice"] = json::str(notice_);
         return v;
     }
 
@@ -531,6 +543,7 @@ private:
     json::Value hello_, clientStats_;
     bool questShowing_ = false;
     std::string monitorsSeen_;
+    std::string notice_;  // shown in the Quest settings panel (why a request could not be applied)
     AppConfig lastEffective_;
     int tickCount_ = 0;
     int sensorCount_ = 0;

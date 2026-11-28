@@ -86,7 +86,11 @@ void DesktopCapture::loop() {
         Com<IDXGIResource> res;
         HRESULT h = dup_->AcquireNextFrame(16, &fi, res.put());
         if (h == DXGI_ERROR_WAIT_TIMEOUT) {
-            if (repeat_.exchange(false) && haveFrame_) compose(nowUs());
+            // Some hardware encoders (e.g. Intel's MFT) keep one frame inside until the next input. When the screen
+            // stops changing, push the same picture again (nearly free to encode) so the last real one comes out.
+            bool flush = flushRepeats_ > 0;
+            if (flush) flushRepeats_--;
+            if ((repeat_.exchange(false) || flush) && haveFrame_) compose(nowUs());
             continue;
         }
         if (h == DXGI_ERROR_ACCESS_LOST || h == DXGI_ERROR_INVALID_CALL) { dup_.reset(); continue; }
@@ -102,7 +106,10 @@ void DesktopCapture::loop() {
         updatePointerShape(fi);
         dup_->ReleaseFrame();
         bool pointerMoved = fi.LastMouseUpdateTime.QuadPart != 0;
-        if (haveFrame_ && (desktopChanged || pointerMoved || repeat_.exchange(false))) compose(t);
+        if (haveFrame_ && (desktopChanged || pointerMoved || repeat_.exchange(false))) {
+            compose(t);
+            flushRepeats_ = 2;
+        }
     }
 }
 
@@ -214,4 +221,24 @@ std::vector<MonitorInfo> secondaryMonitors() {
     std::sort(v.begin(), v.end(), [](const MonitorInfo& a, const MonitorInfo& b) { return a.x < b.x; });
     if (v.size() > 4) v.resize(4);
     return v;
+}
+
+void logDisplayDevices() {
+    DISPLAY_DEVICEW ad{sizeof(ad)};
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &ad, 0); i++) {
+        DISPLAY_DEVICEW md{sizeof(md)};
+        bool hasMonitor = EnumDisplayDevicesW(ad.DeviceName, 0, &md, 0) != 0;
+        qlog("display device %s: %s%s%s monitor=%s", narrow(ad.DeviceName).c_str(), narrow(ad.DeviceString).c_str(),
+             (ad.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) ? " [desktop]" : "",
+             (ad.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) ? " [primary]" : "",
+             hasMonitor ? narrow(md.DeviceString).c_str() : "(none)");
+        ad = DISPLAY_DEVICEW{sizeof(ad)};
+    }
+}
+
+bool extendDesktop() {
+    // Same as Win+P "Extend": turns a duplicated / disconnected-from-desktop monitor into its own screen.
+    LONG r = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+    qlog("switching Windows to 'Extend these displays': %s", r == ERROR_SUCCESS ? "ok" : std::to_string(r).c_str());
+    return r == ERROR_SUCCESS;
 }

@@ -307,6 +307,7 @@ void drawPanelImpl(App& a) {
     };
 
     f.draw(c, 40, 30, "設定", 44, text);
+    if (!a.uiConfig.notice.empty()) f.draw(c, 170, 42, a.uiConfig.notice, 26, ui::rgba(242, 184, 75));
     button({kPanelPxW - 100, 24, 64, 56}, "×", btn, [&a] { a.panelOpen = false; });
 
     const auto& cfg = a.uiConfig;
