@@ -27,7 +27,6 @@
         android:hasCode="false"
         android:allowBackup="false">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s|questpro|quest2" />
-        <meta-data android:name="com.oculus.handtracking.frequency" android:value="HIGH" />
         <meta-data android:name="com.oculus.handtracking.version" android:value="V2.0" />
 
         <activity

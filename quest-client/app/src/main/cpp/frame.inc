@@ -76,7 +76,7 @@ ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
 }
 
 constexpr float kPanelW = 0.62f;
-constexpr int kPanelPxW = 1024, kPanelPxH = 940;
+constexpr int kPanelPxW = 1024, kPanelPxH = 1030;
 constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
 constexpr float kGearSize = 0.11f;
 constexpr float kEdgeM = 0.05f;  // grab band around each screen
@@ -237,10 +237,19 @@ void openPanel(App& a, XrTime t) {
     a.panel.dirty = true;
 }
 
+void drawPanelImpl(App& a);
 void drawPanel(App& a) {
+    auto t0 = std::chrono::steady_clock::now();
+    drawPanelImpl(a);
+    float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    static int logged = 0;
+    if (ms > 4 || logged++ < 3) LOGI("panel redraw took %.1f ms", ms);
+}
+
+void drawPanelImpl(App& a) {
     ui::Canvas& c = a.panel.canvas;
     ui::Font& f = a.font;
-    const uint32_t bg = ui::rgba(24, 27, 34, 245), btn = ui::rgba(46, 52, 64), btnHover = ui::rgba(70, 80, 98),
+    const uint32_t bg = ui::rgba(24, 27, 34), btn = ui::rgba(46, 52, 64), btnHover = ui::rgba(70, 80, 98),
                    text = ui::rgba(230, 232, 238), dim = ui::rgba(138, 146, 163), sel = kAccent, danger = ui::rgba(120, 50, 55);
     c.clear(0);
     c.roundRect({0, 0, kPanelPxW, kPanelPxH}, 28, bg);
@@ -294,6 +303,11 @@ void drawPanel(App& a) {
     button({604, y, 380, 64}, "Quest", questAudio ? sel : btn, [&a] { sendControl(a, "{\"op\":\"audio\",\"output\":\"quest\"}"); });
     y += 90;
 
+    f.draw(c, 40, y + 12, "手で操作", 32, text);
+    button({200, y, 380, 64}, "オフ", cfg.handInput ? btn : sel, [&a] { sendControl(a, "{\"op\":\"hands\",\"value\":false}"); });
+    button({604, y, 380, 64}, "オン（指でつまむ）", cfg.handInput ? sel : btn, [&a] { sendControl(a, "{\"op\":\"hands\",\"value\":true}"); });
+    y += 90;
+
     f.draw(c, 40, y + 12, "背景", 32, text);
     button({200, y, 380, 64}, "パススルー", cfg.passthrough ? sel : btn, [&a] { sendControl(a, "{\"op\":\"background\",\"value\":\"passthrough\"}"); });
     button({604, y, 380, 64}, "暗い部屋", cfg.passthrough ? btn : sel, [&a] { sendControl(a, "{\"op\":\"background\",\"value\":\"dark\"}"); });
@@ -345,6 +359,7 @@ bool initOverlays(App& a) {
         return false;
     }
     drawStaticOverlays(a);
+    drawPanel(a);  // pre-render so the first open is instant (also logs the redraw cost)
     return true;
 }
 
@@ -617,8 +632,11 @@ void renderFrame(App& a) {
 
             XrPosef head;
             bool haveHead = headPose(a, t, head);
-            for (auto& h : a.hands) {
+            for (int hi = 0; hi < 2; hi++) {
+                auto& h = a.hands[hi];
+                // Only show the pointer while it points at something (or drags): no permanent laser.
                 if (!h.active || !haveHead) continue;
+                if (h.target == App::HandInput::None && a.grab.hand != hi) continue;
                 float len = h.target != App::HandInput::None ? h.hitDist : 1.5f;
                 XrVector3f mid = add(h.origin, mul(h.dir, len / 2));
                 XrVector3f y = h.dir;

@@ -8,7 +8,8 @@ target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android
 
 add_library(qvd SHARED main.cpp net.cpp decoder.cpp ui.cpp audio.cpp)
 target_include_directories(qvd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../protocol)
-target_compile_options(qvd PRIVATE -Wall -Wno-missing-field-initializers)
+# Always optimise: the UI is rasterised on the CPU and debug (-O0) builds drop frames.
+target_compile_options(qvd PRIVATE -Wall -Wno-missing-field-initializers -O2)
 # Keep the NativeActivity entry point from being stripped.
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -u ANativeActivity_onCreate")
 target_link_libraries(qvd PRIVATE native_app_glue OpenXR::openxr_loader android log EGL GLESv3 mediandk nativewindow aaudio)

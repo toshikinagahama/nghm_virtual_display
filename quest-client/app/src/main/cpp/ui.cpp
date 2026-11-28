@@ -126,8 +126,22 @@ void Canvas::blendPixel(int x, int y, uint32_t c, uint8_t coverage) {
 
 void Canvas::roundRect(const Rect& r, int radius, uint32_t c) {
     radius = std::min(radius, std::min(r.w, r.h) / 2);
+    const bool opaque = (c >> 24) == 0xFF;
     for (int y = r.y; y < r.y + r.h; y++) {
+        const bool cornerRow = y < r.y + radius || y >= r.y + r.h - radius;
+        if (!cornerRow) {
+            // Straight band: a plain span (blend only if translucent).
+            if (opaque) fill({r.x, y, r.w, 1}, c);
+            else for (int x = r.x; x < r.x + r.w; x++) blendPixel(x, y, c, 255);
+            continue;
+        }
         for (int x = r.x; x < r.x + r.w; x++) {
+            if (x >= r.x + radius && x < r.x + r.w - radius) {
+                // between the two corners of a corner row: still fully covered
+                if (opaque && y >= 0 && y < h_ && x >= 0 && x < w_) px_[size_t(y * w_ + x)] = c;
+                else blendPixel(x, y, c, 255);
+                continue;
+            }
             // distance outside the rounded corner, for anti-aliased edges
             float dx = std::max({float(r.x + radius - x - 0.5f), 0.f, float(x + 0.5f - (r.x + r.w - radius))});
             float dy = std::max({float(r.y + radius - y - 0.5f), 0.f, float(y + 0.5f - (r.y + r.h - radius))});

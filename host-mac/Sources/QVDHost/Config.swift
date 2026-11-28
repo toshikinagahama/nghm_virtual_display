@@ -28,6 +28,7 @@ struct DisplayConfig: Codable, Equatable {
 struct AppConfig: Codable, Equatable {
     var background: String = "passthrough"  // "passthrough" | "dark"
     var audioOutput: String = "mac"         // "mac" | "quest"
+    var handInput: Bool = false             // hand tracking pointer on the Quest (off saves battery)
     var displays: [DisplayConfig] = [DisplayConfig(id: 0)]
 
     init() {}
@@ -36,6 +37,7 @@ struct AppConfig: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         background = try c.decodeIfPresent(String.self, forKey: .background) ?? "passthrough"
         audioOutput = try c.decodeIfPresent(String.self, forKey: .audioOutput) ?? "mac"
+        handInput = try c.decodeIfPresent(Bool.self, forKey: .handInput) ?? false
         displays = try c.decodeIfPresent([DisplayConfig].self, forKey: .displays) ?? [DisplayConfig(id: 0)]
     }
 

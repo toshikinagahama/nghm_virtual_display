@@ -79,6 +79,9 @@ let dashboardHTML = #"""
       </div>
       <div class="row">
         <div><label>音声の出力先</label><select id="audioOutput"><option value="mac">Macのスピーカー</option><option value="quest">Quest</option></select></div>
+        <div><label>手で操作（ハンドトラッキング）</label><select id="handInput"><option value="false">オフ</option><option value="true">オン</option></select></div>
+      </div>
+      <div class="row">
         <div><label>音声の状態</label><div id="audioState" class="hint" style="padding-top:6px">—</div></div>
       </div>
       <div id="cfgDisplays"></div>
@@ -170,6 +173,7 @@ function renderCfg() {
   document.getElementById('count').value = cfg.displays.length;
   document.getElementById('background').value = cfg.background;
   document.getElementById('audioOutput').value = cfg.audioOutput || 'mac';
+  document.getElementById('handInput').value = String(!!cfg.handInput);
   document.getElementById('cfgDisplays').innerHTML = cfg.displays.map((d,i) => `
     <div class="cfgdisp" data-i="${i}">
       <b>画面 ${i+1}</b>
@@ -199,6 +203,7 @@ function renderCfg() {
 function readCfg() {
   cfg.background = document.getElementById('background').value;
   cfg.audioOutput = document.getElementById('audioOutput').value;
+  cfg.handInput = document.getElementById('handInput').value === 'true';
   document.querySelectorAll('.cfgdisp').forEach(el => {
     const d = cfg.displays[+el.dataset.i];
     el.querySelectorAll('[data-f]').forEach(inp => {

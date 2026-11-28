@@ -66,6 +66,7 @@ struct DisplayConfig {
 struct AppConfig {
     bool passthrough = true;
     std::string audioOutput = "mac";  // "mac" | "quest"
+    bool handInput = false;            // hand tracking as a pointer (off saves battery)
     std::vector<DisplayConfig> displays;
 };
 
@@ -75,6 +76,7 @@ std::optional<AppConfig> parseConfig(const std::vector<uint8_t>& payload) {
     AppConfig c;
     c.passthrough = v["background"].string("passthrough") != "dark";
     c.audioOutput = v["audioOutput"].string("mac");
+    c.handInput = v["handInput"].boolean(false);
     for (const auto& d : v["displays"].arr) {
         DisplayConfig dc;
         dc.id = int(d["id"].number(double(c.displays.size())));
@@ -209,6 +211,7 @@ struct App {
     XrHandTrackerEXT handTrackers[2]{};
     PFN_xrCreateHandTrackerEXT xrCreateHandTrackerEXT = nullptr;
     PFN_xrLocateHandJointsEXT xrLocateHandJointsEXT = nullptr;
+    PFN_xrDestroyHandTrackerEXT xrDestroyHandTrackerEXT = nullptr;
     XrVector3f lastHeadVel{};
 
     // Screens are laid out relative to this pose: the head's position and heading (yaw only)
@@ -510,14 +513,26 @@ bool initInput(App& a) {
     if (a.has(XR_EXT_HAND_TRACKING_EXTENSION_NAME)) {
         xrGetInstanceProcAddr(a.instance, "xrCreateHandTrackerEXT", reinterpret_cast<PFN_xrVoidFunction*>(&a.xrCreateHandTrackerEXT));
         xrGetInstanceProcAddr(a.instance, "xrLocateHandJointsEXT", reinterpret_cast<PFN_xrVoidFunction*>(&a.xrLocateHandJointsEXT));
-        for (int i = 0; i < 2; i++) {
+        xrGetInstanceProcAddr(a.instance, "xrDestroyHandTrackerEXT", reinterpret_cast<PFN_xrVoidFunction*>(&a.xrDestroyHandTrackerEXT));
+    }
+    return true;
+}
+
+/// Hand trackers exist only while "hand input" is on: without them the app does no hand work at all.
+void setHandTracking(App& a, bool on) {
+    if (!a.xrCreateHandTrackerEXT) return;
+    for (int i = 0; i < 2; i++) {
+        if (on && !a.handTrackers[i]) {
             XrHandTrackerCreateInfoEXT hci{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
             hci.hand = i == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
             hci.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
             if (XR_FAILED(a.xrCreateHandTrackerEXT(a.session, &hci, &a.handTrackers[i]))) a.handTrackers[i] = XR_NULL_HANDLE;
+        } else if (!on && a.handTrackers[i]) {
+            a.xrDestroyHandTrackerEXT(a.handTrackers[i]);
+            a.handTrackers[i] = XR_NULL_HANDLE;
         }
     }
-    return true;
+    LOGI("hand input %s", on ? "on" : "off");
 }
 
 // ---------------------------------------------------------------- screens
@@ -561,8 +576,11 @@ bool createScreen(App& a, Screen& s, const DisplayConfig& cfg) {
     return true;
 }
 
+void setHandTracking(App& a, bool on);
+
 void applyConfig(App& a, const AppConfig& c) {
     a.passthroughOn = c.passthrough;
+    setHandTracking(a, c.handInput);
     a.uiConfig = c;
     a.panel.dirty = true;
     std::vector<Screen> next(c.displays.size());

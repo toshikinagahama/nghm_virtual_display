@@ -227,6 +227,8 @@ final class App {
             return
         case "audio":
             c.audioOutput = (o["output"] as? String) == "quest" ? "quest" : "mac"
+        case "hands":
+            c.handInput = (o["value"] as? Bool) ?? false
         case "background":
             c.background = (o["value"] as? String) == "dark" ? "dark" : "passthrough"
         default:
