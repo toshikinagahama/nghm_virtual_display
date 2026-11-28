@@ -242,7 +242,6 @@ void updateAnchor(App& a, XrTime t) {
     float groupYaw = a.screens.empty() ? 0.f : std::atan2(sx, sy);
     float yaw = headYaw - groupYaw;
     a.anchor = {quatAxis(0, 1, 0, yaw), loc.pose.position};
-    a.posture.base = {quatAxis(0, 1, 0, headYaw), loc.pose.position};
     a.anchorValid = true;
     a.recenterRequested = false;
     LOGI("recentered: head %.1f deg, group %.1f deg", headYaw / kDeg, groupYaw / kDeg);
@@ -374,7 +373,8 @@ void drawPanelImpl(App& a) {
     button({604, y, 380, 64}, "暗い部屋", cfg.passthrough ? btn : sel, [&a] { sendControl(a, "{\"op\":\"background\",\"value\":\"dark\"}"); });
     y += 100;
 
-    button({40, y, 944, 64}, "画面を正面に戻す", btn, [&a] { a.recenterRequested = true; });
+    button({40, y, 462, 64}, "画面を正面に戻す", btn, [&a] { a.recenterRequested = true; });
+    button({522, y, 462, 64}, "姿勢の基準をリセット", btn, [&a] { a.posture.resetRequested = true; });
     y += 84;
     f.draw(c, 40, y, "画面の左上・右上の角をトリガー/指でつまんで移動。前後はスティック/手を前後に。", 24, dim);
     a.panel.dirty = true;
@@ -468,18 +468,55 @@ float neckLoadKg(float deg) {
     return kg[4];
 }
 
+// Rough head/neck geometry (adult averages) relative to the headset, in the head's own frame (-Z forward).
+const XrVector3f kHeadCentreFromHmd{0, -0.02f, 0.09f};  // head centre sits ~9 cm behind the visor
+const XrVector3f kNeckBaseFromHmd{0, -0.22f, 0.12f};     // C7 / base of the neck, measured upright
+
+/// Forward tilt of the neck (C7 -> head centre) from vertical, in degrees, in the reference frame.
+float neckTiltDeg(const XrPosef& refHmd, const XrPosef& hmd) {
+    // The neck base stays where it was in the reference posture (the torso is assumed not to move).
+    XrQuaternionf refYaw = refHmd.orientation;
+    XrVector3f base = add(refHmd.position, rotate(refYaw, kNeckBaseFromHmd));
+    XrVector3f head = add(hmd.position, rotate(hmd.orientation, kHeadCentreFromHmd));
+    XrVector3f v = rotate(conj(refYaw), sub(head, base));  // in the reference head frame
+    return std::atan2(-v.z, v.y) / kDeg;                   // + = head ahead of the neck base
+}
+
 void updatePosture(App& a, XrTime t) {
     XrPosef head;
     if (!headPose(a, t, head)) return;
+    auto& p = a.posture;
+    if (!p.baseSet || p.resetRequested) {
+        // Take the reference only once the head has been still (<1.5 cm, <4°) and roughly level
+        // (within 20°) for 1.5 s, so picking the headset up or glancing around doesn't count.
+        XrVector3f f = rotate(head.orientation, {0, 0, -1});
+        float pitch = std::asin(std::clamp(f.y, -1.f, 1.f)) / kDeg;
+        XrVector3f cf = rotate(p.candidate.orientation, {0, 0, -1});
+        bool still = p.candidateSince && length(sub(head.position, p.candidate.position)) < 0.015f && dot(f, cf) > std::cos(4 * kDeg);
+        if (!still || std::fabs(pitch) > 20) {
+            p.candidate = head;
+            p.candidateSince = t;
+        } else if (t - p.candidateSince > 1'500'000'000) {
+            // Keep only the heading so that looking straight ahead counts as 0.
+            p.base = {quatAxis(0, 1, 0, std::atan2(-f.x, -f.z)), head.position};
+            p.baseSet = true;
+            p.resetRequested = false;
+            p.valid = false;
+            p.candidateSince = 0;
+            a.postureText.clear();
+            LOGI("posture reference set");
+        }
+        if (!p.baseSet) return;
+    }
     XrVector3f fwd = rotate(head.orientation, {0, 0, -1});
     float down = -std::asin(std::clamp(fwd.y, -1.f, 1.f)) / kDeg;
-    // Forward offset of the head relative to where it was at the last recenter (anchor origin).
-    const XrPosef& b = a.posture.base;
-    float fwdCm = -rotate(conj(b.orientation), sub(head.position, b.position)).z * 100.f;
-    auto& p = a.posture;
+    float fwdCm = -rotate(conj(p.base.orientation), sub(head.position, p.base.position)).z * 100.f;
+    float neck = neckTiltDeg(p.base, head) - neckTiltDeg(p.base, p.base);
     // ~1 s smoothing at 72-90 Hz
-    p.downDeg = p.valid ? p.downDeg + (down - p.downDeg) * 0.02f : down;
-    p.forwardCm = p.valid ? p.forwardCm + (fwdCm - p.forwardCm) * 0.02f : fwdCm;
+    const float k = 0.02f;
+    p.downDeg = p.valid ? p.downDeg + (down - p.downDeg) * k : down;
+    p.forwardCm = p.valid ? p.forwardCm + (fwdCm - p.forwardCm) * k : fwdCm;
+    p.neckDeltaDeg = p.valid ? p.neckDeltaDeg + (neck - p.neckDeltaDeg) * k : neck;
     p.valid = true;
 
     // Redraw at most 4x per second, and only when the rounded values change.
@@ -487,32 +524,47 @@ void updatePosture(App& a, XrTime t) {
     float deg = std::max(0.f, p.downDeg);
     int degI = int(std::lround(deg));
     int cm = int(std::lround(p.forwardCm));
-    std::string key = std::to_string(degI) + "|" + std::to_string(cm);
+    int neckI = int(std::lround(p.neckDeltaDeg));
+    std::string key = std::to_string(degI) + "|" + std::to_string(cm) + "|" + std::to_string(neckI);
     if (key == a.postureText) return;
     a.postureText = key;
     p.lastDraw = t;
 
-    const uint32_t ok = ui::rgba(76, 195, 138), warn = ui::rgba(242, 184, 75), bad = ui::rgba(239, 107, 107);
-    uint32_t col = deg < 15 ? ok : (deg < 30 ? warn : bad);
+    const uint32_t ok = ui::rgba(76, 195, 138), warn = ui::rgba(242, 184, 75), bad = ui::rgba(239, 107, 107),
+                   ghost = ui::rgba(90, 96, 110), dim = ui::rgba(138, 146, 163);
+    const bool neckMode = cm >= 3 || neckI >= 5;  // head has moved forward: show neck posture vs reference
+    uint32_t col = neckMode ? (neckI < 10 ? ok : (neckI < 20 ? warn : bad)) : (deg < 15 ? ok : (deg < 30 ? warn : bad));
+
     ui::Canvas& c = a.postureOverlay.canvas;
     c.clear(0);
     c.roundRect({2, 2, kPosturePxW - 4, kGearPxH - 4}, 26, ui::rgba(24, 27, 34));
-    // side-view figure: shoulders at the bottom, neck + head tilted forward by the pitch
-    float sx = 52, sy = 92, neck = 30, r = 13;
-    float ang = std::clamp(p.downDeg, -30.f, 80.f) * kDeg;
-    float hx = sx + std::sin(ang) * (neck + r), hy = sy - std::cos(ang) * (neck + r);
-    c.fill({int(sx) - 20, int(sy), 40, 4}, ui::rgba(138, 146, 163));
-    for (int i = 0; i <= 20; i++) {  // neck line
-        float k = i / 20.f;
-        c.circle(sx + std::sin(ang) * neck * k, sy - std::cos(ang) * neck * k, 2.5f, col);
+    // Side view (facing right): neck base fixed, neck line to the head; the reference posture in grey.
+    const float sx = 44, sy = 94, len = 40, r = 12;
+    auto figure = [&](float neckDeg, float headDownDeg, uint32_t color) {
+        float na = std::clamp(neckDeg, -20.f, 70.f) * kDeg;
+        float hx = sx + std::sin(na) * len, hy = sy - std::cos(na) * len;
+        for (int i = 0; i <= 16; i++) c.circle(sx + (hx - sx) * i / 16.f, sy + (hy - sy) * i / 16.f, 2.5f, color);
+        c.circle(hx, hy - r * 0.6f, r, color);
+        // gaze tick shows where the face points
+        float ga = std::clamp(headDownDeg, -40.f, 80.f) * kDeg;
+        float gx = hx + std::cos(ga) * (r + 10), gy = hy - r * 0.6f + std::sin(ga) * (r + 10);
+        c.circle(gx, gy, 3.f, color);
+    };
+    c.fill({int(sx) - 22, int(sy), 44, 4}, dim);
+    if (neckMode) figure(0, 0, ghost);
+    figure(neckMode ? p.neckDeltaDeg : 0, p.downDeg, col);
+
+    char line1[64], line2[96];
+    if (neckMode) {
+        snprintf(line1, sizeof(line1), "首 前傾 %+d°", neckI);
+        snprintf(line2, sizeof(line2), "基準から 頭%dcm前・下向き%d°", cm, degI);
+    } else {
+        snprintf(line1, sizeof(line1), "下向き %d°", degI);
+        snprintf(line2, sizeof(line2), "首への負担 約%.0fkg（目安）", neckLoadKg(deg));
     }
-    c.circle(hx, hy, r, col);
-    char line1[64], line2[64];
-    snprintf(line1, sizeof(line1), "下向き %d°", degI);
-    if (cm >= 3) snprintf(line2, sizeof(line2), "首 約%.0fkg・頭 %dcm前", neckLoadKg(deg), cm);
-    else snprintf(line2, sizeof(line2), "首への負担 約%.0fkg（目安）", neckLoadKg(deg));
-    a.font.draw(c, 104, 10, line1, 44, col);
-    a.font.draw(c, 104, 66, line2, 24, ui::rgba(138, 146, 163));
+    if (p.resetRequested) snprintf(line2, sizeof(line2), "基準を取得中…正面を向いて静止");
+    a.font.draw(c, 100, 10, line1, 44, col);
+    a.font.draw(c, 100, 66, line2, 24, dim);
     a.postureOverlay.dirty = true;
 }
 

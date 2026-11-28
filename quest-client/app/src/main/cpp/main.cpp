@@ -295,7 +295,12 @@ struct App {
         bool valid = false;
         float downDeg = 0;    // smoothed, + = looking down
         float forwardCm = 0;  // smoothed, + = head in front of where it was at recenter
-        XrPosef base{{0, 0, 0, 1}, {0, 0, 0}};  // head position + heading at recenter
+        XrPosef base{{0, 0, 0, 1}, {0, 0, 0}};  // head pose (full orientation) of the reference posture
+        bool baseSet = false;                      // reference = first time the headset is worn
+        bool resetRequested = false;               // "set reference to now" from the panel
+        float neckDeltaDeg = 0;                    // smoothed neck forward tilt relative to the reference
+        XrPosef candidate{{0, 0, 0, 1}, {0, 0, 0}};  // reference is taken once the head is still
+        XrTime candidateSince = 0;
         XrTime lastDraw = 0;
     } posture;
     ui::Overlay postureOverlay;
@@ -758,8 +763,8 @@ void sendStats(App& a) {
     const auto& b = a.battery;
     char tail[256];
     snprintf(tail, sizeof(tail),
-             "],\"headDownDeg\":%.1f,\"headForwardCm\":%.1f,\"refreshHz\":%.0f,\"powerSave\":%s,\"audioBufferMs\":%d,\"batteryPct\":%d,\"charging\":%s,\"batteryMa\":%.0f,\"batteryMah\":%d,\"background\":\"%s\"}",
-             a.posture.downDeg, a.posture.forwardCm, a.refreshHz, a.powerSaveOn ? "true" : "false", a.audio.bufferedMs(), b.valid ? b.pct : -1, b.charging ? "true" : "false", b.currentMa, b.chargeUah / 1000,
+             "],\"headDownDeg\":%.1f,\"headForwardCm\":%.1f,\"neckDeltaDeg\":%.1f,\"refreshHz\":%.0f,\"powerSave\":%s,\"audioBufferMs\":%d,\"batteryPct\":%d,\"charging\":%s,\"batteryMa\":%.0f,\"batteryMah\":%d,\"background\":\"%s\"}",
+             a.posture.downDeg, a.posture.forwardCm, a.posture.neckDeltaDeg, a.refreshHz, a.powerSaveOn ? "true" : "false", a.audio.bufferedMs(), b.valid ? b.pct : -1, b.charging ? "true" : "false", b.currentMa, b.chargeUah / 1000,
              a.passthroughOn ? "passthrough" : "dark");
     s += tail;
     a.conn.sendText(qvd::MsgType::Stats, s);
