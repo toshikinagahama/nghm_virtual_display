@@ -91,7 +91,7 @@ AppConfig AppConfig::sanitized() const {
         if (d.shape != "flat") d.shape = "curved";
         d.widthM = std::clamp(d.widthM, 0.2, 10.0);
         d.distanceM = std::clamp(d.distanceM, 0.3, 10.0);
-        d.radiusM = std::clamp(d.radiusM, 0.3, 20.0);
+        d.radiusM = std::clamp(d.radiusM, d.distanceM * 0.55, 20.0);  // keep the user inside the cylinder
     }
     if (c.background != "dark") c.background = "passthrough";
     if (c.mode != "mirror") c.mode = "extended";

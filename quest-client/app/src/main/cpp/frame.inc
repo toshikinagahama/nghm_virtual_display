@@ -24,6 +24,8 @@ struct ScreenGeom {
     }
 };
 
+constexpr float kMinCurveRatio = 0.55f;  // radiusM / distanceM; below 0.5 the user would be outside the cylinder
+
 ScreenGeom geometry(const App& a, const DisplayConfig& c) {
     XrQuaternionf q = quatMul(quatAxis(0, 1, 0, c.yawDeg * kDeg), quatAxis(1, 0, 0, c.pitchDeg * kDeg));
     ScreenGeom g;
@@ -34,10 +36,13 @@ ScreenGeom geometry(const App& a, const DisplayConfig& c) {
         XrVector3f pos = rotate(q, {0, 0, -c.distanceM});
         g.pose = composePose(a.anchor, {q, {pos.x, pos.y + c.heightM, pos.z}});
     } else {
-        // The user sits at the cylinder's centre, so the screen is radiusM away.
-        g.pose = composePose(a.anchor, {q, {0, c.heightM, 0}});
-        g.radius = c.radiusM;
-        g.angle = c.widthM / c.radiusM;
+        // The screen's centre is distanceM away; the cylinder axis sits (distanceM - radiusM) in front of the
+        // user (behind them for a gentle curve). The user must stay inside the cylinder: radius >= distance / 2.
+        float r = std::max(c.radiusM, c.distanceM * kMinCurveRatio);
+        XrVector3f axis = rotate(q, {0, 0, -(c.distanceM - r)});
+        g.pose = composePose(a.anchor, {q, {axis.x, axis.y + c.heightM, axis.z}});
+        g.radius = r;
+        g.angle = c.widthM / r;
     }
     return g;
 }
@@ -76,7 +81,7 @@ ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
 }
 
 constexpr float kPanelW = 0.62f;
-constexpr int kPanelPxW = 1024, kPanelPxH = 1300;
+constexpr int kPanelPxW = 1024, kPanelPxH = 1400;
 constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
 constexpr float kGearW = 0.16f, kGearH = 0.07f;  // rounded-rect button above the screens
 constexpr int kGearPxW = 256, kGearPxH = 112;
@@ -92,7 +97,7 @@ XrPosef buttonBarPose(const App& a) {
     float sx = 0, sy = 0, topAngle = -1e9f, dist = 1e9f;
     for (const auto& s : a.screens) {
         const DisplayConfig& c = a.grab.screenId == s.cfg.id ? a.grab.cfg : s.cfg;
-        float d = c.shape == "flat" ? c.distanceM : c.radiusM;
+        float d = c.distanceM;
         float h = c.widthM * float(c.height) / float(c.width);
         sx += std::sin(c.yawDeg * kDeg);
         sy += std::cos(c.yawDeg * kDeg);
@@ -314,6 +319,7 @@ void drawPanelImpl(App& a) {
     int y = 110;
     const int n = int(cfg.displays.size());
     const bool mirror = cfg.mirror;
+    const int selId = n > 0 ? std::clamp(a.panelSel, 0, n - 1) : 0;
 
     f.draw(c, 40, y + 12, "表示", 32, text);
     button({200, y, 380, 64}, "拡張ディスプレイ", mirror ? btn : sel, [&a] { sendControl(a, "{\"op\":\"mode\",\"value\":\"extended\"}"); });
@@ -322,7 +328,9 @@ void drawPanelImpl(App& a) {
     for (int i = 0; i < n; i++) {
         const DisplayConfig d = cfg.displays[size_t(i)];
         const bool mirrored = mirror && i == 0;  // display 0 mirrors the PC; the rest are extended screens
-        f.draw(c, 40, y + 10, mirrored ? "PC画面" : "画面 " + std::to_string(i + 1), 32, text);
+        // The name selects the screen that the size/curvature row below adjusts.
+        button({30, y, 130, 60}, mirrored ? "PC画面" : "画面 " + std::to_string(i + 1), i == selId ? sel : btn,
+               [&a, i] { a.panelSel = i; a.panel.dirty = true; });
         int ri = resIndex(d);
         auto setRes = [&a, i](int idx) {
             const Res& r = kResolutions[(idx + kResCount) % kResCount];
@@ -348,6 +356,43 @@ void drawPanelImpl(App& a) {
     const char* addLabel = !cfg.fixedDisplays ? "＋ 画面を追加" : (mirror ? "ミラー中はPCの画面は消灯" : "画面の数 = つないだモニター/ダミープラグの数");
     button({40, y, 944, 64}, addLabel, btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); },
            n < qvd::kMaxDisplays && !cfg.fixedDisplays);
+    y += 84;
+
+    // Size and curvature of the selected screen.
+    if (n > 0) {
+        const DisplayConfig d = cfg.displays[size_t(selId)];
+        auto sendLayout = [&a, selId](float widthM, float radiusM) {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "{\"op\":\"layout\",\"id\":%d,\"widthM\":%.3f,\"radiusM\":%.3f}", selId, widthM, radiusM);
+            sendControl(a, buf);
+        };
+        char label[64];
+        f.draw(c, 40, y + 12, "大きさ", 30, text);
+        const float w = d.widthM, r = d.radiusM;
+        button({150, y, 56, 60}, "−", btn, [=] { sendLayout(std::max(0.4f, w - 0.1f), r); }, w > 0.41f);
+        snprintf(label, sizeof(label), "幅 %.1fm", w);
+        int lw = f.measure(label, 28);
+        f.draw(c, 216 + (190 - lw) / 2, y + 12, label, 28, text);
+        button({416, y, 56, 60}, "＋", btn, [=] { sendLayout(std::min(4.0f, w + 0.1f), r); }, w < 3.99f);
+
+        // Curvature as radius / distance: smaller = stronger curve.
+        static const float kRatios[] = {0.6f, 0.8f, 1.0f, 1.5f, 2.5f, 5.0f};
+        static const char* kCurveNames[] = {"強い", "やや強い", "標準", "やや弱い", "弱い", "ほぼ平ら"};
+        constexpr int kCurveCount = int(sizeof(kRatios) / sizeof(kRatios[0]));
+        const bool curved = d.shape != "flat";
+        float ratio = r / std::max(0.3f, d.distanceM);
+        int ci = 0;
+        for (int k = 1; k < kCurveCount; k++)
+            if (std::fabs(std::log(kRatios[k] / ratio)) < std::fabs(std::log(kRatios[ci] / ratio))) ci = k;
+        const float dist = d.distanceM;
+        auto setCurve = [=](int k) { sendLayout(w, dist * kRatios[k]); };
+        f.draw(c, 500, y + 12, "曲がり", 30, text);
+        button({610, y, 56, 60}, "−", btn, [=] { setCurve(ci + 1); }, curved && ci + 1 < kCurveCount);
+        const char* cl = curved ? kCurveNames[ci] : "平面";
+        lw = f.measure(cl, 28);
+        f.draw(c, 676 + (232 - lw) / 2, y + 12, cl, 28, curved ? text : dim);
+        button({918, y, 56, 60}, "＋", btn, [=] { setCurve(ci - 1); }, curved && ci > 0);
+    }
     y += 110;
 
     bool questAudio = cfg.audioOutput == "quest";
@@ -670,7 +715,7 @@ void updateInteraction(App& a, XrTime t) {
             a.grab.cfg.yawDeg = yaw / kDeg;
             a.grab.cfg.pitchDeg = pitch / kDeg;
             a.grab.cfg.distanceM = d;
-            a.grab.cfg.radiusM = d;
+            a.grab.cfg.radiusM = d * a.grab.curveRatio;
         }
         return;
     }
@@ -700,8 +745,9 @@ void updateInteraction(App& a, XrTime t) {
             a.grab.cfg.yawDeg = cy / kDeg;
             a.grab.cfg.pitchDeg = cpit / kDeg;
             a.grab.cfg.heightM = 0;
+            a.grab.curveRatio = std::max(kMinCurveRatio, s.cfg.radiusM / std::max(0.3f, s.cfg.distanceM));
             a.grab.cfg.distanceM = cd;
-            a.grab.cfg.radiusM = cd;
+            a.grab.cfg.radiusM = cd * a.grab.curveRatio;
             return;
         }
         // One press per 0.4 s on UI: a flickering pinch otherwise sends the same command several times.

@@ -53,6 +53,7 @@
 ```
 
 - `shape`: `"flat"`（quadレイヤ）/ `"curved"`（cylinderレイヤ, `radiusM` が湾曲半径）
+- 湾曲画面は中心が `distanceM` 先にあり、円筒の軸はユーザーの `distanceM - radiusM` 前（負なら後ろ）。`radiusM` は `distanceM × 0.55` 以上（ユーザーが円筒の内側にいるため）
 - `widthM`: 画面の横幅[m]。高さはアスペクト比から自動
 - `distanceM` / `yawDeg` / `pitchDeg` / `heightM`: ユーザー起点の配置。`yawDeg` は正で左、`pitchDeg` は正で上（OpenXRの右手系、+Y上、-Z前）
 - `hiDPI`: Macのみ。UIを2倍で描画（文字は大きく、作業領域は半分）
@@ -92,7 +93,7 @@
 
 | op | フィールド | 内容 |
 |----|-----------|------|
-| `layout` | `id, yawDeg, pitchDeg, distanceM, radiusM, heightM` | 掴んで動かした画面の新しい配置 |
+| `layout` | `id`, 他は任意: `yawDeg, pitchDeg, distanceM, radiusM, heightM, widthM` | 画面の配置・大きさ・湾曲（掴んで移動 / 設定パネル） |
 | `resolution` | `id, width, height` | 解像度変更（その画面だけ作り直し） |
 | `shape` | `id, shape` | `flat` / `curved` |
 | `add` | — | 最後の画面の右隣に1枚追加（最大4）。Macはミラー中も可（2枚目以降は拡張ディスプレイ） |

@@ -129,8 +129,7 @@ private:
             DisplayConfig d = i < config_.displays.size() ? config_.displays[i] : DisplayConfig{};
             if (i >= config_.displays.size() && !c.displays.empty()) {
                 const auto& prev = c.displays.back();
-                double span = prev.shape == "curved" ? prev.widthM / prev.radiusM * 180 / M_PI : 2 * std::atan(prev.widthM / 2 / prev.distanceM) * 180 / M_PI;
-                d.yawDeg = prev.yawDeg - span - 2;
+                d.yawDeg = prev.yawDeg - apparentWidthDeg(prev) - 2;
             }
             d.id = int(i);
             d.width = mons[i].width & ~1;
@@ -413,6 +412,7 @@ private:
             d.pitchDeg = o["pitchDeg"].number(d.pitchDeg);
             d.distanceM = o["distanceM"].number(d.distanceM);
             d.radiusM = o["radiusM"].number(d.radiusM);
+            d.widthM = o["widthM"].number(d.widthM);
             d.heightM = o["heightM"].number(d.heightM);
         } else if (op == "resolution" && valid && !mirror && usingMonitors()) {
             // A dummy plug / monitor: change its Windows display mode, then restart that screen.
@@ -433,8 +433,7 @@ private:
         } else if (op == "add" && !mirror && !usingMonitors() && c.displays.size() < 4) {
             DisplayConfig d = c.displays.back();
             d.id = int(c.displays.size());
-            double span = d.shape == "curved" ? d.widthM / d.radiusM * 180 / M_PI : 2 * std::atan(d.widthM / 2 / d.distanceM) * 180 / M_PI;
-            d.yawDeg -= span + 2;
+            d.yawDeg -= apparentWidthDeg(d) + 2;
             c.displays.push_back(d);
         } else if (op == "remove" && valid && !mirror && !usingMonitors() && c.displays.size() > 1) {
             removeDisplay(id);
@@ -518,7 +517,7 @@ private:
                 s.obj["codec"] = str(c.codec);
                 s.obj["displayID"] = str(p->deviceName());
                 s.obj["encoder"] = str(p->encoderName());
-                double fov = c.shape == "curved" ? c.widthM / c.radiusM * 180 / M_PI : 2 * std::atan(c.widthM / 2 / c.distanceM) * 180 / M_PI;
+                double fov = apparentWidthDeg(c);
                 s.obj["ppd"] = num(fov > 0 ? p->width() / fov : 0);
                 displays.arr.push_back(s);
             }

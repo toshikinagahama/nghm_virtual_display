@@ -238,7 +238,12 @@ document.getElementById('count').onchange = (e) => {
 // Place screens side by side on the arc, centred in front of the user.
 function autoArrange() {
   readCfg(); const gapDeg = 2;
-  const spans = cfg.displays.map(d => d.shape === 'curved' ? d.widthM / d.radiusM * 180 / Math.PI : 2 * Math.atan(d.widthM/2/d.distanceM) * 180 / Math.PI);
+  // Angle seen from the user; a curved screen bends on a cylinder whose axis is (distanceM - radiusM) ahead.
+  const spans = cfg.displays.map(d => {
+    if (d.shape !== 'curved') return 2 * Math.atan(d.widthM/2/d.distanceM) * 180 / Math.PI;
+    const r = Math.max(d.radiusM, d.distanceM * 0.55), half = d.widthM / 2 / r;
+    return 2 * Math.atan2(r * Math.sin(half), d.distanceM - r + r * Math.cos(half)) * 180 / Math.PI;
+  });
   const total = spans.reduce((a,b) => a+b, 0) + gapDeg * (spans.length - 1);
   let x = -total / 2;
   cfg.displays.forEach((d,i) => { d.yawDeg = Math.round(-(x + spans[i]/2) * 10) / 10; x += spans[i] + gapDeg; d.pitchDeg = 0; });

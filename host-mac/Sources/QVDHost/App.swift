@@ -261,6 +261,7 @@ final class App {
             if let v = num("pitchDeg") { c.displays[id].pitchDeg = v }
             if let v = num("distanceM") { c.displays[id].distanceM = v }
             if let v = num("radiusM") { c.displays[id].radiusM = v }
+            if let v = num("widthM") { c.displays[id].widthM = v }
             if let v = num("heightM") { c.displays[id].heightM = v }
         case "resolution" where valid && !(c.mode == "mirror" && id == 0):
             if let w = num("width"), let h = num("height") { c.displays[id].width = Int(w); c.displays[id].height = Int(h) }
@@ -270,8 +271,7 @@ final class App {
             var d = c.displays.last ?? DisplayConfig(id: 0)
             d.id = c.displays.count
             // Place it to the right of the last screen.
-            let span = d.shape == "curved" ? d.widthM / d.radiusM * 180 / .pi : 2 * atan(d.widthM / 2 / d.distanceM) * 180 / .pi
-            d.yawDeg -= span + 2
+            d.yawDeg -= d.apparentWidthDeg + 2
             c.displays.append(d)
         case "remove" where valid && c.displays.count > 1 && !(c.mode == "mirror" && id == 0):
             await removeDisplay(id)
@@ -346,13 +346,7 @@ final class App {
 
     /// Horizontal pixels per degree of view: compare with ~25 PPD of the Quest 3 panel.
     static func pixelsPerDegree(_ d: DisplayConfig) -> Double {
-        let fovDeg: Double
-        if d.shape == "curved" {
-            // Arc length = widthM on a cylinder of radius radiusM centred on the user.
-            fovDeg = d.widthM / d.radiusM * 180 / .pi
-        } else {
-            fovDeg = 2 * atan(d.widthM / 2 / d.distanceM) * 180 / .pi
-        }
+        let fovDeg = d.apparentWidthDeg
         return fovDeg > 0 ? Double(d.width) / fovDeg : 0
     }
 

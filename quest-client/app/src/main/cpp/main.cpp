@@ -267,6 +267,7 @@ struct App {
     HostCursor hostCursorNet;            // network thread -> main
     int hcW = 0, hcH = 0, hcHotX = 0, hcHotY = 0;  // shape currently in hostCursor (main thread)
     bool panelOpen = false;
+    int panelSel = 0;                    // screen whose size/curvature the panel adjusts
     XrPosef panelPose{{0, 0, 0, 1}, {0, 0, -0.8f}};
     struct Button { ui::Rect r; std::function<void()> action; bool enabled = true; };
     std::vector<Button> panelButtons;
@@ -295,6 +296,7 @@ struct App {
         float startHandDist = 0, startDist = 0;  // hands: push/pull by moving the hand
         float dist = 0;               // controller -> grabbed point
         float offYaw = 0, offPitch = 0;
+        float curveRatio = 1;         // radiusM / distanceM, kept while pushing/pulling
         DisplayConfig cfg;            // live layout while dragging
     } grab;
     XrTime lastFrameTime = 0;

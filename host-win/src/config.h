@@ -1,5 +1,7 @@
 // Same settings model as the Mac host (host-mac/Sources/QVDHost/Config.swift); same JSON on the wire.
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,15 @@ struct DisplayConfig {
         return width != o.width || height != o.height || fps != o.fps || codec != o.codec || bitrateMbps != o.bitrateMbps;
     }
 };
+
+/// Horizontal angle (degrees) the screen covers as seen from the user. A curved screen's centre is distanceM
+/// away and it bends on a cylinder of radius radiusM whose axis is (distanceM - radiusM) in front of the user.
+inline double apparentWidthDeg(const DisplayConfig& d) {
+    const double kRad = 57.29577951308232;
+    if (d.shape != "curved") return 2 * std::atan(d.widthM / 2 / d.distanceM) * kRad;
+    double r = std::max(d.radiusM, d.distanceM * 0.55), half = d.widthM / 2 / r;
+    return 2 * std::atan2(r * std::sin(half), d.distanceM - r + r * std::cos(half)) * kRad;
+}
 
 struct AppConfig {
     std::string mode = "extended";  // "extended" | "mirror"

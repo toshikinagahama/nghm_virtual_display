@@ -18,6 +18,14 @@ struct DisplayConfig: Codable, Equatable {
     var pitchDeg: Double = 0
     var heightM: Double = 0
 
+    /// Horizontal angle the screen covers as seen from the user. A curved screen's centre is distanceM away
+    /// and it bends on a cylinder of radius radiusM whose axis is (distanceM - radiusM) in front of the user.
+    var apparentWidthDeg: Double {
+        guard shape == "curved" else { return 2 * atan(widthM / 2 / distanceM) * 180 / .pi }
+        let r = max(radiusM, distanceM * AppConfig.minCurveRatio), half = widthM / 2 / r
+        return 2 * atan2(r * sin(half), distanceM - r + r * cos(half)) * 180 / .pi
+    }
+
     /// True when changing from `other` to `self` needs the encode pipeline to be rebuilt.
     func needsRebuild(from other: DisplayConfig) -> Bool {
         width != other.width || height != other.height || fps != other.fps ||
@@ -34,6 +42,9 @@ struct AppConfig: Codable, Equatable {
     var powerSave: Bool = false             // Quest: 72 Hz + power-savings CPU/GPU levels
     var sensorStream: Bool = false          // Quest streams head/controller/hand data
     var displays: [DisplayConfig] = [DisplayConfig(id: 0)]
+
+    /// radiusM / distanceM must stay above 0.5 so the user is inside the curved screen's cylinder.
+    static let minCurveRatio = 0.55
 
     init() {}
 
@@ -97,7 +108,7 @@ struct AppConfig: Codable, Equatable {
             if c.displays[i].shape != "flat" { c.displays[i].shape = "curved" }
             c.displays[i].widthM = max(0.2, min(10, c.displays[i].widthM))
             c.displays[i].distanceM = max(0.3, min(10, c.displays[i].distanceM))
-            c.displays[i].radiusM = max(0.3, min(20, c.displays[i].radiusM))
+            c.displays[i].radiusM = max(c.displays[i].distanceM * Self.minCurveRatio, min(20, c.displays[i].radiusM))
         }
         if c.background != "dark" { c.background = "passthrough" }
         if c.mode != "mirror" { c.mode = "extended" }
