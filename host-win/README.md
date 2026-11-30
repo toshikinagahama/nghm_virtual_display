@@ -21,7 +21,13 @@ brew install mingw-w64
 host-win/build_mingw.sh          # -> host-win/build/qvd-host.exe（静的リンク、単体で動く）
 ```
 
-配布用 zip は `host-win/dist/`（exe・run.bat・README.txt）。
+配布用 zip（exe・Quest アプリ・adb 同梱。PC に何も入れなくていい）:
+
+```sh
+tools/build_win_dist.sh          # -> host-win/dist/QuestVirtualDisplay-win.zip
+```
+
+adb は Google の Android SDK Platform-Tools（Windows 版）から `adb.exe`・`AdbWinApi.dll`・`AdbWinUsbApi.dll`・`NOTICE.txt` だけを入れる。初回にダウンロードして `host-win/build/platform-tools-windows.zip` にキャッシュ（消せば最新を取り直す）。
 
 ## 未検証（実機で確認が必要）
 

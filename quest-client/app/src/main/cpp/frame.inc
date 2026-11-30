@@ -80,9 +80,10 @@ ScreenGeom quadGeom(const XrPosef& pose, float w, float h) {
     return g;
 }
 
-constexpr float kPanelW = 0.62f;
+constexpr float kPanelW = 0.62f;       // opened at arm's length+ (controllers)
+constexpr float kPanelNearW = 0.42f;   // opened within reach so the fingertip can press it
 constexpr int kPanelPxW = 1024, kPanelPxH = 1400;
-constexpr float kPanelH = kPanelW * kPanelPxH / kPanelPxW;
+float panelH(const App& a) { return a.panelW * kPanelPxH / kPanelPxW; }
 constexpr float kGearW = 0.16f, kGearH = 0.07f;  // rounded-rect button above the screens
 constexpr int kGearPxW = 256, kGearPxH = 112;
 constexpr float kPostureW = 0.24f;  // posture badge, same height as the buttons
@@ -122,9 +123,24 @@ XrPosef besideBar(const App& a, float dx) {
 }
 
 // Row above the screens: [settings][battery][posture], centred as a group.
-constexpr float kBarTotal = kGearW + kBarGap + kGearW + kBarGap + kPostureW;
-XrPosef gearPose(const App& a) { return besideBar(a, -kBarTotal / 2 + kGearW / 2); }
-XrPosef batteryPose(const App& a) { return besideBar(a, -kBarTotal / 2 + kGearW + kBarGap + kGearW / 2); }
+// Row above the top screen: [laser][settings][battery][posture], centred as a group.
+constexpr float kBarTotal = kGearW + kBarGap + kGearW + kBarGap + kGearW + kBarGap + kPostureW;
+XrPosef laserButtonPose(const App& a) { return besideBar(a, -kBarTotal / 2 + kGearW / 2); }
+XrPosef gearPose(const App& a) { return besideBar(a, -kBarTotal / 2 + kGearW + kBarGap + kGearW / 2); }
+XrPosef batteryPose(const App& a) { return besideBar(a, -kBarTotal / 2 + 2 * (kGearW + kBarGap) + kGearW / 2); }
+
+/// Index (into a.screens) of the screen whose top edge is highest as seen from the user.
+int topScreen(const App& a) {
+    int best = -1;
+    float bestAngle = -1e9f;
+    for (size_t i = 0; i < a.screens.size(); i++) {
+        const DisplayConfig& c = a.grab.screenId == a.screens[i].cfg.id ? a.grab.cfg : a.screens[i].cfg;
+        float d = c.distanceM, h = c.widthM * float(c.height) / float(c.width);
+        float top = c.pitchDeg * kDeg + std::atan2(c.heightM * std::cos(c.pitchDeg * kDeg), d) + std::atan2(h / 2, d);
+        if (top > bestAngle) { bestAngle = top; best = int(i); }
+    }
+    return best;
+}
 XrPosef posturePose(const App& a) { return besideBar(a, kBarTotal / 2 - kPostureW / 2); }
 
 // ---- input
@@ -152,6 +168,25 @@ void updateHandTracking(App& a, int i, XrTime t) {
     li.baseSpace = a.localSpace;
     li.time = t;
     if (XR_FAILED(a.xrLocateHandJointsEXT(a.handTrackers[i], &li, &locs)) || !locs.isActive) return;
+    // Typing posture: back of the hand facing up and the hand well below the eyes (on the desk). Joint +Y points
+    // out of the back of the hand. Hysteresis so the pointer doesn't flicker while moving between keys.
+    {
+        const XrHandJointLocationEXT& palm = joints[XR_HAND_JOINT_PALM_EXT];
+        XrPosef head;
+        const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        if ((palm.locationFlags & need) == need && headPose(a, t, head)) {
+            float backUp = rotate(palm.pose.orientation, {0, 1, 0}).y;   // 1 = back of the hand straight up
+            float below = head.position.y - palm.pose.position.y;         // metres below the eyes
+            h.typing = h.typing ? (backUp > 0.5f && below > 0.33f) : (backUp > 0.7f && below > 0.40f);
+        } else {
+            h.typing = false;
+        }
+    }
+    const XrHandJointLocationEXT& tip = joints[XR_HAND_JOINT_INDEX_TIP_EXT];
+    if (tip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
+        h.hasTip = true;
+        h.tip = tip.pose.position;
+    }
 
     if (hasAim) {
         if (!(aim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB)) return;
@@ -214,6 +249,8 @@ void syncInput(App& a, XrTime t) {
             h.dir = normalize(rotate(loc.pose.orientation, {0, 0, -1}));
         }
         h.isHand = false;
+        h.hasTip = false;
+        h.typing = false;
         h.select = getBool(a.selectAction, a.handPaths[i], h.selectPressed);
         h.grab = getBool(a.grabAction, a.handPaths[i], h.grabPressed);
         XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -278,7 +315,10 @@ void openPanel(App& a, XrTime t) {
     XrVector3f fwd = rotate(head.orientation, {0, 0, -1});
     fwd.y = 0;
     fwd = normalize(fwd);
-    XrVector3f pos = add(add(head.position, mul(fwd, 0.7f)), {0, -0.12f, 0});
+    // With hands (no controllers) open it within reach, a bit lower, so a fingertip can press the buttons.
+    const bool near = (a.hands[0].active && a.hands[0].isHand) || (a.hands[1].active && a.hands[1].isHand);
+    a.panelW = near ? kPanelNearW : kPanelW;
+    XrVector3f pos = add(add(head.position, mul(fwd, near ? 0.42f : 0.7f)), {0, near ? -0.16f : -0.12f, 0});
     a.panelPose = {faceTowards(pos, head.position), pos};
     a.panelOpen = true;
     a.panel.dirty = true;
@@ -428,7 +468,19 @@ void drawPanelImpl(App& a) {
     a.panel.dirty = true;
 }
 
+void drawLaserButton(App& a) {
+    ui::Canvas& c = a.laserButton.canvas;
+    const bool on = a.uiConfig.laserAlways;
+    c.clear(0);
+    c.roundRect({2, 2, kGearPxW - 4, kGearPxH - 4}, 26, on ? kAccent : ui::rgba(24, 27, 34));
+    const char* label = on ? "光線 ON" : "光線 OFF";
+    int tw = a.font.measure(label, 44);
+    a.font.draw(c, (kGearPxW - tw) / 2, (kGearPxH - 56) / 2, label, 44, on ? ui::rgba(6, 18, 31) : ui::rgba(230, 232, 238));
+    a.laserButton.dirty = true;
+}
+
 void drawStaticOverlays(App& a) {
+    drawLaserButton(a);
     // gear button
     {
         ui::Canvas& c = a.gear.canvas;
@@ -464,6 +516,7 @@ bool initOverlays(App& a) {
     if (!a.font.loaded()) a.font.load("/system/fonts/NotoSansCJK-Regular.ttc");
     auto mk = [&](ui::Overlay& o, int w, int h) { return o.create(a.session, a.xrCreateSwapchainAndroidSurfaceKHR, a.env, w, h); };
     if (!mk(a.panel, kPanelPxW, kPanelPxH) || !mk(a.gear, kGearPxW, kGearPxH) || !mk(a.batteryOverlay, kGearPxW, kGearPxH) ||
+        !mk(a.laserButton, kGearPxW, kGearPxH) ||
         !mk(a.postureOverlay, kPosturePxW, kGearPxH) || !mk(a.cursor, 64, 64) || !mk(a.laser, 8, 256) ||
         !mk(a.highlight, 8, 8) || !mk(a.hostCursor, App::kHostCursorPx, App::kHostCursorPx)) {
         return false;
@@ -618,6 +671,32 @@ void updatePosture(App& a, XrTime t) {
 
 // ---- interaction
 
+/// Direct touch: when the index fingertip is just in front of the panel it overrides the ray (hover follows
+/// the finger), and pushing it ~1 cm in counts as a press. Pulling back 2.5 cm releases (hysteresis).
+void updatePanelTouch(App& a, App::HandInput& h) {
+    const bool wasNear = h.touchNear;
+    h.touchNear = false;
+    if (!a.panelOpen || !h.isHand || !h.hasTip) { h.touching = false; return; }
+    XrVector3f lp = rotate(conj(a.panelPose.orientation), sub(h.tip, a.panelPose.position));  // +z = towards the user
+    const float w = a.panelW, ht = panelH(a);
+    const bool inside = std::fabs(lp.x) < w / 2 && std::fabs(lp.y) < ht / 2;
+    if (!inside || lp.z > (wasNear ? 0.12f : 0.08f) || lp.z < -0.06f) { h.touching = false; return; }
+    h.touchNear = true;
+    h.target = App::HandInput::Panel;
+    h.screen = -1;
+    h.onEdge = false;
+    h.u = lp.x / w + 0.5f;
+    h.v = 0.5f - lp.y / ht;
+    h.hitPoint = add(a.panelPose.position, rotate(a.panelPose.orientation, {lp.x, lp.y, 0}));
+    h.hitDist = length(sub(h.hitPoint, h.origin));
+    // The finger, not the pinch, presses while it is this close.
+    const bool pressed = !h.touching && lp.z < 0.01f;
+    if (pressed) h.touching = true;
+    else if (h.touching && lp.z > 0.025f) h.touching = false;
+    h.select = h.touching;
+    h.selectPressed = pressed;
+}
+
 void updateInteraction(App& a, XrTime t) {
     float dt = a.lastFrameTime ? float(t - a.lastFrameTime) * 1e-9f : 0.f;
     a.lastFrameTime = t;
@@ -648,8 +727,9 @@ void updateInteraction(App& a, XrTime t) {
             }
         };
         // The settings panel is drawn on top of everything, so it also wins the ray even when a screen is nearer.
-        if (a.panelOpen) consider(App::HandInput::Panel, quadGeom(a.panelPose, kPanelW, kPanelH), -1);
+        if (a.panelOpen) consider(App::HandInput::Panel, quadGeom(a.panelPose, a.panelW, panelH(a)), -1);
         if (h.target != App::HandInput::Panel) consider(App::HandInput::Gear, quadGeom(gearPose(a), kGearW, kGearH), -1);
+        if (h.target != App::HandInput::Panel) consider(App::HandInput::LaserButton, quadGeom(laserButtonPose(a), kGearW, kGearH), -1);
         for (size_t i = 0; h.target != App::HandInput::Panel && i < a.screens.size(); i++) {
             const DisplayConfig& c = a.grab.screenId == a.screens[i].cfg.id ? a.grab.cfg : a.screens[i].cfg;
             consider(App::HandInput::Screen, geometry(a, c), int(i));
@@ -657,16 +737,27 @@ void updateInteraction(App& a, XrTime t) {
         if (h.target == App::HandInput::None) {
             // Pointing slightly outside a screen near its top (margin 15 cm): laser only, no cursor.
             const float m = 0.15f;
-            for (const auto& s : a.screens) {
+            for (size_t si = 0; si < a.screens.size(); si++) {
+                const auto& s = a.screens[si];
                 const DisplayConfig& c = a.grab.screenId == s.cfg.id ? a.grab.cfg : s.cfg;
                 ScreenGeom g = geometry(a, c);
                 float d = hitGeom(g, h.origin, h.dir, u, v, false);
                 if (d > 0 && u > -m / g.w && u < 1 + m / g.w && v > -m / g.h && v <= 0.5f) {
                     h.nearTop = true;
+                    h.nearScreen = int(si);
                     h.nearDist = d;
                     break;
                 }
             }
+        }
+        updatePanelTouch(a, h);
+        // Hands on the keyboard: no laser, no pinch (unless the finger is at the panel or a drag is under way).
+        if (h.typing && !h.touchNear && a.grab.hand != int(&h - a.hands)) {
+            h.target = App::HandInput::None;
+            h.nearTop = false;
+            h.onEdge = false;
+            h.select = h.selectPressed = false;
+            continue;
         }
         if (h.target == App::HandInput::Panel) {
             int px = int(h.u * kPanelPxW), py = int(h.v * kPanelPxH);
@@ -751,9 +842,17 @@ void updateInteraction(App& a, XrTime t) {
             return;
         }
         // One press per 0.4 s on UI: a flickering pinch otherwise sends the same command several times.
-        if (h.selectPressed && (h.target == App::HandInput::Gear || h.target == App::HandInput::Panel)) {
+        if (h.selectPressed && (h.target == App::HandInput::Gear || h.target == App::HandInput::Panel ||
+                                h.target == App::HandInput::LaserButton)) {
             if (t - a.lastPressTime < 400'000'000) continue;
             a.lastPressTime = t;
+        }
+        if (h.selectPressed && h.target == App::HandInput::LaserButton) {
+            // Flip locally right away; the host saves it and echoes the config back.
+            a.uiConfig.laserAlways = !a.uiConfig.laserAlways;
+            drawLaserButton(a);
+            sendControl(a, a.uiConfig.laserAlways ? "{\"op\":\"laser\",\"value\":true}" : "{\"op\":\"laser\",\"value\":false}");
+            return;
         }
         if (h.selectPressed && h.target == App::HandInput::Gear) {
             if (a.panelOpen) a.panelOpen = false;
@@ -953,11 +1052,13 @@ void renderFrame(App& a) {
 
         if (a.overlaysReady) {
             a.gear.upload();
+            a.laserButton.upload();
             a.panel.upload();
             a.cursor.upload();
             a.laser.upload();
             a.highlight.upload();
             pushQuad(a, L, a.gear.swapchain(), kGearPxW, kGearPxH, gearPose(a), kGearW, kGearH, true, false);
+            pushQuad(a, L, a.laserButton.swapchain(), kGearPxW, kGearPxH, laserButtonPose(a), kGearW, kGearH, true, false);
             updateBatteryOverlay(a);
             a.batteryOverlay.upload();
             if (!a.batteryText.empty())
@@ -966,18 +1067,29 @@ void renderFrame(App& a) {
             a.postureOverlay.upload();
             if (!a.postureText.empty())
                 pushQuad(a, L, a.postureOverlay.swapchain(), kPosturePxW, kGearPxH, posturePose(a), kPostureW, kGearH, true, false);
-            if (a.panelOpen) pushQuad(a, L, a.panel.swapchain(), kPanelPxW, kPanelPxH, a.panelPose, kPanelW, kPanelH, true, true);
+            if (a.panelOpen) pushQuad(a, L, a.panel.swapchain(), kPanelPxW, kPanelPxH, a.panelPose, a.panelW, panelH(a), true, true);
 
             XrPosef head;
             bool haveHead = headPose(a, t, head);
             for (int hi = 0; hi < 2; hi++) {
                 auto& h = a.hands[hi];
-                // Only show the pointer while it points at something (or drags): no permanent laser.
                 if (!h.active || !haveHead) continue;
-                if (h.target == App::HandInput::None && a.grab.hand != hi && !h.nearTop) continue;
-                // Resting on the lower half of a screen (where you read/work) shouldn't paint a laser over it;
-                // the grab handles are at the top. While the settings panel is open, always show it.
-                if (!a.panelOpen && a.grab.hand != hi && h.target == App::HandInput::Screen && h.v > 0.5f) continue;
+                const bool always = a.uiConfig.laserAlways && !h.typing;
+                // Laser OFF: only while pointing at UI, dragging, or at the upper half of the top screen.
+                if (!always && h.target == App::HandInput::None && a.grab.hand != hi && !h.nearTop) continue;
+                if (h.touchNear) {
+                    // Fingertip over the panel: no laser, just a dot where the finger will press.
+                    XrVector3f p = add(h.hitPoint, rotate(a.panelPose.orientation, {0, 0, 0.003f}));
+                    const float size = h.touching ? 0.014f : 0.009f;
+                    pushQuad(a, L, a.cursor.swapchain(), 64, 64, {a.panelPose.orientation, p}, size, size, true, false);
+                    continue;
+                }
+                // Resting on a screen where you read/work shouldn't paint a laser over it: without "always",
+                // only the top screen's upper half shows it (the grab handles are there). The open panel shows it too.
+                if (!always && !a.panelOpen && a.grab.hand != hi && h.target == App::HandInput::Screen &&
+                    (h.v > 0.5f || h.screen != topScreen(a))) continue;
+                if (!always && !a.panelOpen && a.grab.hand != hi && h.target == App::HandInput::None && h.nearTop &&
+                    h.nearScreen != topScreen(a)) continue;
                 float len = h.target != App::HandInput::None ? h.hitDist : (h.nearTop ? h.nearDist : 1.5f);
                 XrVector3f mid = add(h.origin, mul(h.dir, len / 2));
                 XrVector3f y = h.dir;

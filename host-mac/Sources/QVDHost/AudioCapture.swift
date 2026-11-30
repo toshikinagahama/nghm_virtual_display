@@ -4,17 +4,23 @@ import ScreenCaptureKit
 
 /// Captures the Mac's system audio (all apps) and emits 48 kHz stereo s16le PCM chunks.
 /// Works while the Mac's output is muted, so the Mac can stay silent when the Quest plays the sound.
-final class AudioCapture: NSObject, SCStreamOutput {
+final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     static let sampleRate = 48000
     private var stream: SCStream?
+    private var chunks = 0
     private let queue = DispatchQueue(label: "qvd.audio", qos: .userInteractive)
     private let onChunk: (Data, UInt64) -> Void
+    /// Called on the main queue when the stream dies on its own (e.g. its display went away).
+    var onStopped: (() -> Void)?
 
     init(onChunk: @escaping (Data, UInt64) -> Void) { self.onChunk = onChunk }
 
     func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        guard let display = content.displays.first else { throw QVDError("no display for audio capture") }
+        // Bind to the Mac's main display: our virtual displays come and go, and the stream (audio included)
+        // stops when its display disappears.
+        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first
+        else { throw QVDError("no display for audio capture") }
         let cfg = SCStreamConfiguration()
         cfg.capturesAudio = true
         cfg.sampleRate = Self.sampleRate
@@ -24,11 +30,20 @@ final class AudioCapture: NSObject, SCStreamOutput {
         cfg.width = 2
         cfg.height = 2
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
-        let s = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: cfg, delegate: nil)
+        let s = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         try await s.startCapture()
         stream = s
-        log("audio capture started (48 kHz stereo)")
+        log("audio capture started (48 kHz stereo, display \(display.displayID))")
+    }
+
+    func stream(_ s: SCStream, didStopWithError error: Error) {
+        log("audio capture stopped unexpectedly: \(error)")
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.stream === s else { return }
+            self.stream = nil
+            self.onStopped?()
+        }
     }
 
     func stop() {
@@ -63,6 +78,8 @@ final class AudioCapture: NSObject, SCStreamOutput {
                     out.appendLE(Self.s16(r))
                 }
             }
+            if self.chunks == 0 { log("audio: first chunk (\(out.count) bytes)") }
+            self.chunks += 1
             onChunk(out, t)
         }
     }

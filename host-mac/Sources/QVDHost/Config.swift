@@ -34,14 +34,32 @@ struct DisplayConfig: Codable, Equatable {
 }
 
 struct AppConfig: Codable, Equatable {
-    var mode: String = "extended"           // "extended" (virtual displays) | "mirror" (the Mac's main screen)
+    var mode: String = "mirror"             // "extended" (virtual displays) | "mirror" (the Mac's main screen)
     var background: String = "passthrough"  // "passthrough" | "dark"
     var audioOutput: String = "mac"         // "mac" | "quest"
     var handInput: Bool = true              // hand tracking pointer on the Quest (pinch); off saves battery
     var settingsVersion: Int = 2            // bump to migrate saved settings
     var powerSave: Bool = false             // Quest: 72 Hz + power-savings CPU/GPU levels
+    var laserAlways: Bool = false           // Quest: always draw the pointer laser (off: only on the top screen's upper half / UI)
     var sensorStream: Bool = false          // Quest streams head/controller/hand data
-    var displays: [DisplayConfig] = [DisplayConfig(id: 0)]
+    var displays: [DisplayConfig] = AppConfig.defaultDisplays
+
+    /// First-run layout: the mirrored Mac screen low in front (where the laptop is), one extended screen above it.
+    static let defaultDisplays: [DisplayConfig] = {
+        var mirror = DisplayConfig(id: 0)
+        mirror.widthM = 1.4
+        mirror.distanceM = 1.8
+        mirror.radiusM = 1.8
+        mirror.pitchDeg = -24
+        var above = DisplayConfig(id: 1)
+        above.width = 3200
+        above.height = 1800
+        above.widthM = 2.2
+        above.distanceM = 1.6
+        above.radiusM = 2.4
+        above.pitchDeg = 13
+        return [mirror, above]
+    }()
 
     /// radiusM / distanceM must stay above 0.5 so the user is inside the curved screen's cylinder.
     static let minCurveRatio = 0.55
@@ -50,15 +68,16 @@ struct AppConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "extended"
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "mirror"
         background = try c.decodeIfPresent(String.self, forKey: .background) ?? "passthrough"
         audioOutput = try c.decodeIfPresent(String.self, forKey: .audioOutput) ?? "mac"
         handInput = try c.decodeIfPresent(Bool.self, forKey: .handInput) ?? true
         settingsVersion = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 1
         if settingsVersion < 2 { handInput = true; settingsVersion = 2 }  // v2: pinch input on by default
         powerSave = try c.decodeIfPresent(Bool.self, forKey: .powerSave) ?? false
+        laserAlways = try c.decodeIfPresent(Bool.self, forKey: .laserAlways) ?? false
         sensorStream = try c.decodeIfPresent(Bool.self, forKey: .sensorStream) ?? false
-        displays = try c.decodeIfPresent([DisplayConfig].self, forKey: .displays) ?? [DisplayConfig(id: 0)]
+        displays = try c.decodeIfPresent([DisplayConfig].self, forKey: .displays) ?? AppConfig.defaultDisplays
     }
 
     static var fileURL: URL {

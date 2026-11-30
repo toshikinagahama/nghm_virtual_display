@@ -166,6 +166,12 @@ final class App {
                 payload.append(pcm)
                 if self.server.send(.audio, payload: payload) { self.audioBytes += payload.count }
             }
+            cap.onStopped = { [weak self, weak cap] in
+                // Restart if this is still the live capture (e.g. its display was reconfigured).
+                guard let self, let cap, self.audio === cap else { return }
+                self.audio = nil
+                self.updateAudio()
+            }
             Task { @MainActor in
                 do {
                     try await cap.start()
@@ -282,6 +288,8 @@ final class App {
             c.sensorStream = (o["value"] as? Bool) ?? false
         case "powersave":
             c.powerSave = (o["value"] as? Bool) ?? false
+        case "laser":
+            c.laserAlways = (o["value"] as? Bool) ?? false
         case "mode":
             c.mode = (o["value"] as? String) == "mirror" ? "mirror" : "extended"
         case "hands":

@@ -31,17 +31,37 @@ inline double apparentWidthDeg(const DisplayConfig& d) {
 }
 
 struct AppConfig {
-    std::string mode = "extended";  // "extended" | "mirror"
+    std::string mode = "mirror";  // "extended" | "mirror" (display 0 = primary monitor, the rest Parsec virtual displays)
     std::string background = "passthrough";
     std::string audioOutput = "pc";  // "pc" (shown as "mac" on the wire for compatibility) | "quest"
     bool handInput = true, powerSave = false, sensorStream = false;  // pinch input on by default
+    bool laserAlways = false;  // Quest: always draw the pointer laser
     int settingsVersion = 2;
-    std::vector<DisplayConfig> displays{DisplayConfig{}};
+    std::vector<DisplayConfig> displays = defaultDisplays();
+
+    /// First-run layout: the mirrored PC screen low in front (where the laptop is), one extended screen above it.
+    static std::vector<DisplayConfig> defaultDisplays() {
+        DisplayConfig mirror;
+        mirror.widthM = 1.4;
+        mirror.distanceM = 1.8;
+        mirror.radiusM = 1.8;
+        mirror.pitchDeg = -24;
+        DisplayConfig above;
+        above.id = 1;
+        above.width = 3200;
+        above.height = 1800;
+        above.widthM = 2.2;
+        above.distanceM = 1.6;
+        above.radiusM = 2.4;
+        above.pitchDeg = 13;
+        return {mirror, above};
+    }
 
     static AppConfig fromJson(const json::Value& v);
     json::Value toJson() const;
     AppConfig sanitized() const;
-    /// What actually runs: mirror = one screen at the primary monitor's resolution, laid out like display 0.
+    /// What actually runs: in mirror mode display 0 is the primary monitor at its own resolution; any further
+    /// displays stay extended (Parsec virtual displays).
     AppConfig effective(int mirrorW, int mirrorH) const;
 
     static AppConfig load();

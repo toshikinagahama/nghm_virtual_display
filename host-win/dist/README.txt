@@ -1,11 +1,11 @@
 Quest Virtual Display - Windows ホスト
 
-必要なもの（すべてこのフォルダに置く）
-  qvd-host.exe      本体（インストール不要）
-  run.bat           起動用（毎回 Quest アプリも入れ直す）
+中身（zip を展開したフォルダのまま使う。インストール不要）
+  qvd-host.exe      本体
+  run.bat           起動用（旧方式。毎回 Quest アプリも入れ直す）
   QuestVirtualDisplay.apk  Quest アプリ
-  platform-tools\   Android SDK Platform-Tools（zip を展開するだけ。インストール不要）
-                    https://developer.android.com/tools/releases/platform-tools
+  platform-tools\   adb（Google の Android SDK Platform-Tools から adb.exe と DLL だけ同梱。
+                    ライセンスは platform-tools\NOTICE.txt）。別途 adb を入れる必要はありません
 
 使い方
   1. qvd-host.exe をダブルクリック -> タスクトレイに常駐（ウィンドウは出ません）
@@ -18,6 +18,8 @@ Quest Virtual Display - Windows ホスト
 表示モード
   ミラーリング     ドライバ不要。メインモニターを Quest に表示し、Quest に映ったのを確認してから PC の画面を黒くする
                    （黒い窓をかぶせているだけで、画面キャプチャからは除外。アプリを閉じれば消える）
+                   Parsec Virtual Display Driver があれば、設定パネルの「＋」で拡張ディスプレイも足せる
+                   （初期状態: ミラー画面を手元の低い位置、拡張ディスプレイ1枚をその上）
   拡張ディスプレイ 次のどちらかで使える
                    - HDMI / USB-C のダミーディスプレイプラグ（ヘッドレス・ディスプレイエミュレーター）を挿す
                      ドライバ不要・管理者権限不要。メイン以外のモニター1台 = Quest の画面1枚（最大4、左から順）

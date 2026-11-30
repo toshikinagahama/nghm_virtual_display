@@ -71,6 +71,7 @@ struct AppConfig {
     std::string audioOutput = "mac";  // "mac" | "quest"
     bool handInput = true;             // hand tracking as a pointer (pinch); off saves battery
     bool powerSave = false;            // 72 Hz + power-savings CPU/GPU levels
+    bool laserAlways = false;          // always draw the pointer laser
     bool sensorStream = false;         // stream head/controller/hand data to the PC
     std::vector<DisplayConfig> displays;
 };
@@ -86,6 +87,7 @@ std::optional<AppConfig> parseConfig(const std::vector<uint8_t>& payload) {
     c.notice = v["notice"].string();
     c.handInput = v["handInput"].boolean(true);
     c.powerSave = v["powerSave"].boolean(false);
+    c.laserAlways = v["laserAlways"].boolean(false);
     c.sensorStream = v["sensorStream"].boolean(false);
     for (const auto& d : v["displays"].arr) {
         DisplayConfig dc;
@@ -253,6 +255,7 @@ struct App {
     ui::Font font;
     bool overlaysReady = false;
     ui::Overlay panel, gear, highlight, cursor, laser;
+    ui::Overlay laserButton;              // "光線 ON/OFF" left of the settings button
     // Host mouse pointer, drawn over the video (CURSOR / CURSOR_SHAPE). Written by the network thread.
     static constexpr int kHostCursorPx = 128;
     ui::Overlay hostCursor;
@@ -267,6 +270,7 @@ struct App {
     HostCursor hostCursorNet;            // network thread -> main
     int hcW = 0, hcH = 0, hcHotX = 0, hcHotY = 0;  // shape currently in hostCursor (main thread)
     bool panelOpen = false;
+    float panelW = 0.62f;                // metres; smaller when opened within reach for touch
     int panelSel = 0;                    // screen whose size/curvature the panel adjusts
     XrPosef panelPose{{0, 0, 0, 1}, {0, 0, -0.8f}};
     struct Button { ui::Rect r; std::function<void()> action; bool enabled = true; };
@@ -281,13 +285,20 @@ struct App {
         bool select = false, grab = false, selectPressed = false, grabPressed = false;
         float stickY = 0;
         // what the ray hits this frame
-        enum Target { None, Screen, Panel, Gear } target = None;
+        enum Target { None, Screen, Panel, Gear, LaserButton } target = None;
         int screen = -1;
         bool onEdge = false;
         bool nearTop = false;         // just outside a screen's upper half: still show the laser
+        int nearScreen = -1;          // which screen nearTop refers to
         float nearDist = 0;
         float hitDist = 0, u = 0, v = 0;
         XrVector3f hitPoint{};
+        // Direct touch (hand tracking): the index fingertip pokes the settings panel.
+        bool hasTip = false;
+        XrVector3f tip{};
+        bool touchNear = false;       // fingertip is just in front of the panel: it drives hover/press
+        bool touching = false;        // fingertip is pressed into the panel
+        bool typing = false;          // back of the hand up, low in front: on the keyboard, so no pointer
     } hands[2];
     bool menuPressed = false;
 
@@ -654,13 +665,17 @@ bool createScreen(App& a, Screen& s, const DisplayConfig& cfg) {
 void setHandTracking(App& a, bool on);
 void setPowerSave(App& a, bool on);
 
+void drawLaserButton(App& a);
+
 void applyConfig(App& a, const AppConfig& c) {
     a.passthroughOn = c.passthrough;
     setHandTracking(a, c.handInput);
     if (c.powerSave != a.powerSaveOn) setPowerSave(a, c.powerSave);
     a.sensorStream = c.sensorStream;
+    const bool laserChanged = a.uiConfig.laserAlways != c.laserAlways;
     a.uiConfig = c;
     a.panel.dirty = true;
+    if (laserChanged && a.laserButton.swapchain()) drawLaserButton(a);
     std::vector<Screen> next(c.displays.size());
     for (size_t i = 0; i < c.displays.size(); i++) {
         const auto& cfg = c.displays[i];
@@ -912,6 +927,7 @@ void pollXrEvents(App& a) {
                 if (XR_SUCCEEDED(xrBeginSession(a.session, &bi))) a.sessionRunning = true;
             } else if (a.state == XR_SESSION_STATE_FOCUSED) {
                 a.recenterRequested = true;  // headset (re)mounted: put the screens in front again
+                a.audio.restart();           // a stream opened while unfocused stays muted by the OS
             } else if (a.state == XR_SESSION_STATE_STOPPING) {
                 xrEndSession(a.session);
                 a.sessionRunning = false;

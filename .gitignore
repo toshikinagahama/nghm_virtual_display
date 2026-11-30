@@ -20,4 +20,5 @@ host-win/out/
 host-win/dist/*.zip
 host-win/dist/qvd-host.exe
 host-win/dist/QuestVirtualDisplay.apk
+host-win/dist/platform-tools/
 host-mac/dist/

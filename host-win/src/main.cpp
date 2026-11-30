@@ -110,6 +110,8 @@ private:
     // ---- config
 
     bool usingMonitors() const { return config_.mode == "extended" && !vdd_.available(); }
+    /// Screens can be added/removed only as Parsec virtual displays (also next to the mirrored screen).
+    bool canAddRemove() const { return vdd_.available(); }
     bool extendedAvailable() const { return vdd_.available() || !secondaryMonitors().empty(); }
     static std::string monitorKey() {
         std::string k;
@@ -120,7 +122,13 @@ private:
     AppConfig effective() const {
         int w = 1920, h = 1080;
         primaryMonitorName(w, h);
-        if (!usingMonitors()) return config_.effective(w, h);
+        if (config_.mode == "mirror") {
+            // Extra screens next to the mirror are Parsec virtual displays: without the driver, mirror only.
+            AppConfig c = config_.effective(w, h);
+            if (!vdd_.available()) c.displays.resize(1);
+            return c;
+        }
+        if (!usingMonitors()) return config_;
         // One screen per connected secondary monitor, laid out from the saved settings of the same slot.
         AppConfig c = config_;
         auto mons = secondaryMonitors();
@@ -140,7 +148,7 @@ private:
     }
 
     std::wstring sourceFor(int id) const {
-        if (config_.mode == "mirror") { int w, h; return primaryMonitorName(w, h); }
+        if (config_.mode == "mirror" && id == 0) { int w, h; return primaryMonitorName(w, h); }
         if (usingMonitors()) {
             auto mons = secondaryMonitors();
             return id < int(mons.size()) ? mons[size_t(id)].name : L"";
@@ -288,7 +296,7 @@ private:
         eff.displays = live.empty() ? eff.displays : live;
         json::Value v = eff.toJson();
         // Screens come from physical monitors (or mirroring): the panel can't add/remove them.
-        v.obj["fixedDisplays"] = json::flag(config_.mode == "mirror" || usingMonitors());
+        v.obj["fixedDisplays"] = json::flag(!canAddRemove());
         if (!notice_.empty()) v.obj["notice"] = json::str(notice_);
         return v;
     }
@@ -425,17 +433,17 @@ private:
             monitorsSeen_ = monitorKey();  // our own mode change, not a hot-plug
             sendConfig();
             return;
-        } else if (op == "resolution" && valid && !mirror) {
+        } else if (op == "resolution" && valid && !(mirror && id == 0)) {
             c.displays[size_t(id)].width = int(o["width"].number(2560));
             c.displays[size_t(id)].height = int(o["height"].number(1440));
         } else if (op == "shape" && valid) {
             c.displays[size_t(id)].shape = o["shape"].string() == "flat" ? "flat" : "curved";
-        } else if (op == "add" && !mirror && !usingMonitors() && c.displays.size() < 4) {
+        } else if (op == "add" && canAddRemove() && c.displays.size() < 4) {
             DisplayConfig d = c.displays.back();
             d.id = int(c.displays.size());
             d.yawDeg -= apparentWidthDeg(d) + 2;
             c.displays.push_back(d);
-        } else if (op == "remove" && valid && !mirror && !usingMonitors() && c.displays.size() > 1) {
+        } else if (op == "remove" && valid && canAddRemove() && !(mirror && id == 0) && c.displays.size() > 1) {
             removeDisplay(id);
             return;
         } else if (op == "audio") {
@@ -448,6 +456,8 @@ private:
             c.handInput = o["value"].boolean(false);
         } else if (op == "powersave") {
             c.powerSave = o["value"].boolean(false);
+        } else if (op == "laser") {
+            c.laserAlways = o["value"].boolean(false);
         } else if (op == "sensors") {
             c.sensorStream = o["value"].boolean(false);
         } else {

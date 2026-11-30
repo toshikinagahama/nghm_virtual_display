@@ -96,7 +96,7 @@
 | `layout` | `id`, 他は任意: `yawDeg, pitchDeg, distanceM, radiusM, heightM, widthM` | 画面の配置・大きさ・湾曲（掴んで移動 / 設定パネル） |
 | `resolution` | `id, width, height` | 解像度変更（その画面だけ作り直し） |
 | `shape` | `id, shape` | `flat` / `curved` |
-| `add` | — | 最後の画面の右隣に1枚追加（最大4）。Macはミラー中も可（2枚目以降は拡張ディスプレイ） |
+| `add` | — | 最後の画面の右隣に1枚追加（最大4）。ミラー中も可（2枚目以降は拡張ディスプレイ。Windows は Parsec VDD が必要） |
 | `remove` | `id` | 削除（後ろの画面は作り直さず番号だけ詰める） |
 | `audio` | `output` | `mac` / `quest` |
 | `background` | `value` | `passthrough` / `dark` |

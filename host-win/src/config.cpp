@@ -10,13 +10,14 @@ static const int kMaxDisplays = 4;
 
 AppConfig AppConfig::fromJson(const json::Value& v) {
     AppConfig c;
-    c.mode = v["mode"].string("extended");
+    c.mode = v["mode"].string("mirror");
     c.background = v["background"].string("passthrough");
     c.audioOutput = v["audioOutput"].string("mac") == "quest" ? "quest" : "pc";
     c.handInput = v["handInput"].boolean(true);
     c.settingsVersion = int(v["settingsVersion"].number(1));
     if (c.settingsVersion < 2) { c.handInput = true; c.settingsVersion = 2; }  // v2: pinch input on by default
     c.powerSave = v["powerSave"].boolean(false);
+    c.laserAlways = v["laserAlways"].boolean(false);
     c.sensorStream = v["sensorStream"].boolean(false);
     if (v["displays"].type == json::Value::Array && !v["displays"].arr.empty()) {
         c.displays.clear();
@@ -52,6 +53,7 @@ json::Value AppConfig::toJson() const {
     o.obj["handInput"] = flag(handInput);
     o.obj["settingsVersion"] = num(settingsVersion);
     o.obj["powerSave"] = flag(powerSave);
+    o.obj["laserAlways"] = flag(laserAlways);
     o.obj["sensorStream"] = flag(sensorStream);
     Value arr = array();
     for (const auto& d : displays) {
@@ -102,11 +104,10 @@ AppConfig AppConfig::sanitized() const {
 AppConfig AppConfig::effective(int mirrorW, int mirrorH) const {
     if (mode != "mirror") return *this;
     AppConfig c = *this;
-    DisplayConfig d = displays.empty() ? DisplayConfig{} : displays[0];
-    d.id = 0;
-    d.width = mirrorW & ~1;
-    d.height = mirrorH & ~1;
-    c.displays = {d};
+    if (c.displays.empty()) c.displays = {DisplayConfig{}};
+    c.displays[0].id = 0;
+    c.displays[0].width = mirrorW & ~1;
+    c.displays[0].height = mirrorH & ~1;
     return c;
 }
 

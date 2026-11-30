@@ -12,6 +12,9 @@ public:
     ~AudioPlayer() { stop(); }
     void push(const int16_t* frames, size_t frameCount);  // network thread
     void stop();
+    /// Reopen the stream on the next push. Horizon OS mutes a stream opened while the app is not focused
+    /// (e.g. launched with the headset off) and keeps it muted, so this runs whenever focus comes back.
+    void restart() { needRestart_ = true; }
     int bufferedMs();
 
 private:
