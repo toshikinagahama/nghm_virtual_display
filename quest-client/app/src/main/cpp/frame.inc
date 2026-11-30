@@ -602,9 +602,10 @@ void updateInteraction(App& a, XrTime t) {
                            (u * g.w < kCornerM || (1 - u) * g.w < kCornerM);
             }
         };
+        // The settings panel is drawn on top of everything, so it also wins the ray even when a screen is nearer.
         if (a.panelOpen) consider(App::HandInput::Panel, quadGeom(a.panelPose, kPanelW, kPanelH), -1);
-        consider(App::HandInput::Gear, quadGeom(gearPose(a), kGearW, kGearH), -1);
-        for (size_t i = 0; i < a.screens.size(); i++) {
+        if (h.target != App::HandInput::Panel) consider(App::HandInput::Gear, quadGeom(gearPose(a), kGearW, kGearH), -1);
+        for (size_t i = 0; h.target != App::HandInput::Panel && i < a.screens.size(); i++) {
             const DisplayConfig& c = a.grab.screenId == a.screens[i].cfg.id ? a.grab.cfg : a.screens[i].cfg;
             consider(App::HandInput::Screen, geometry(a, c), int(i));
         }
