@@ -157,3 +157,13 @@ Quest なしでホストだけ試す: `host-mac/.build/debug/qvd-host` を起動
 - 署名なしの個人用アプリです。Mac は ad-hoc 署名、Quest アプリは Android のデバッグ鍵で署名しています。
 - 会社の PC で使う場合は、社内のルール（ソフトの持ち込み、画面を外部機器に映すこと）を確認してください。
 - 同梱の adb は Google の [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) です（ライセンスは各 zip 内の NOTICE）。
+
+## ライセンス
+
+[0BSD](LICENSE)（BSD Zero Clause License）。自由に使ってよく、著作権表示も不要です。
+
+同梱・利用している第三者のもの:
+
+- `quest-client/app/src/main/cpp/third_party/stb_truetype.h`: パブリックドメイン（または MIT）
+- OpenXR Loader（Quest アプリに同梱）: Apache License 2.0
+- adb（配布 zip に同梱）: Google の Android SDK Platform-Tools（ライセンスは zip 内の NOTICE）
