@@ -138,7 +138,7 @@ PC が Quest を認識しない場合は、Windows に Quest の ADB ドライ�
 | コマンド | 内容 |
 |---|---|
 | `tools/run_mac.sh` | 開発用。ビルド → Quest にインストール → `adb reverse` → Quest アプリ起動 → Mac ホスト起動 まで全部やる |
-| `tools/build_mac_app.sh` | `host-mac/dist/Quest Virtual Display.app` を作る（adb と Quest アプリを同梱、ad-hoc 署名） |
+| `tools/build_mac_app.sh` | `host-mac/dist/Quest Virtual Display.app` と配布用の `QuestVirtualDisplay-mac.zip` を作る（adb と Quest アプリを同梱、ad-hoc 署名） |
 | `tools/build_win_dist.sh` | `host-win/dist/QuestVirtualDisplay-win.zip` を作る（Mac からクロスビルド。Google の Android SDK Platform-Tools から adb を同梱） |
 
 Quest なしでホストだけ試す: `host-mac/.build/debug/qvd-host` を起動して `python3 tools/fake_client.py`。

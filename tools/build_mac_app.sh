@@ -13,6 +13,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp host-mac/packaging/Info.plist "$APP/Contents/"
 cp host-mac/.build/release/qvd-host "$APP/Contents/MacOS/QuestVirtualDisplay"
+# Drop debug symbols: they carry absolute paths of the build machine.
+strip -S -x "$APP/Contents/MacOS/QuestVirtualDisplay"
 cp "$SDK/platform-tools/adb" "$APP/Contents/Resources/adb"
 cp quest-client/app/build/outputs/apk/debug/app-debug.apk "$APP/Contents/Resources/QuestVirtualDisplay.apk"
 
@@ -32,3 +34,8 @@ rm -rf "$TMP"
 # may ask again.
 codesign --force --deep --sign - "$APP"
 echo "built: $APP"
+
+# Release zip (no AppleDouble ._ files).
+rm -f host-mac/dist/QuestVirtualDisplay-mac.zip
+ditto -c -k --norsrc --noextattr --keepParent "$APP" host-mac/dist/QuestVirtualDisplay-mac.zip
+echo "built: host-mac/dist/QuestVirtualDisplay-mac.zip"
