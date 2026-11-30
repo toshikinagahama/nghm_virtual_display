@@ -8,9 +8,9 @@ private let logFormatter: DateFormatter = {
     return f
 }()
 
-/// ~/Library/Logs/QuestVirtualDisplay/host.log (rewritten each launch); "ログを開く" in the menu opens it.
+/// ~/Library/Logs/NGHMVirtualDisplay/host.log (rewritten each launch); "ログを開く" in the menu opens it.
 let logFileURL: URL = {
-    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/QuestVirtualDisplay")
+    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/NGHMVirtualDisplay")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir.appendingPathComponent("host.log")
 }()
@@ -31,7 +31,7 @@ func log(_ msg: String) {
 nonisolated(unsafe) var appKeepAlive: Any?
 nonisolated(unsafe) var appKeepAlive2: Any?
 
-/// Launched as "Quest Virtual Display.app": menu bar UI + plug-and-play adb; otherwise the CLI below.
+/// Launched as "NGHM Virtual Display.app": menu bar UI + plug-and-play adb; otherwise the CLI below.
 let runningAsApp = Bundle.main.bundlePath.hasSuffix(".app")
 if runningAsApp {
     let nsApp = NSApplication.shared
@@ -39,7 +39,7 @@ if runningAsApp {
     let adb = AdbWatcher(port: QVD.defaultPort)
     let menu = MenuBarController(adb: adb)
     adb.start()
-    log("Quest Virtual Display (menu bar app)")
+    log("NGHM Virtual Display (menu bar app)")
     if !CGPreflightScreenCaptureAccess() {
         log("Screen Recording permission missing: requesting it")
         CGRequestScreenCaptureAccess()

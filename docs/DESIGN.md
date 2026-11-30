@@ -1,4 +1,4 @@
-# Quest Virtual Display — 設計書
+# NGHM Virtual Display — 設計書
 
 Meta Quest 3 に PC の「拡張ディスプレイ」を最大4枚、USB有線で表示する自分用アプリ。
 

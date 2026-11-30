@@ -2,7 +2,7 @@
 
 ```sh
 swift build -c release
-.build/release/qvd-host            # 設定は ~/Library/Application Support/QuestVirtualDisplay/config.json
+.build/release/qvd-host            # 設定は ~/Library/Application Support/NGHMVirtualDisplay/config.json
 adb reverse tcp:47800 tcp:47800    # Quest をUSB接続した状態で
 open http://127.0.0.1:47801        # ダッシュボード（設定・負荷モニタ）
 ```

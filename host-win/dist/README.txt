@@ -1,11 +1,12 @@
-Quest Virtual Display - Windows ホスト
+NGHM Virtual Display - Windows ホスト
 
 中身（zip を展開したフォルダのまま使う。インストール不要）
   qvd-host.exe      本体
   run.bat           起動用（旧方式。毎回 Quest アプリも入れ直す）
-  QuestVirtualDisplay.apk  Quest アプリ
+  NGHMVirtualDisplay.apk  Quest アプリ
   platform-tools\   adb（Google の Android SDK Platform-Tools から adb.exe と DLL だけ同梱。
                     ライセンスは platform-tools\NOTICE.txt）。別途 adb を入れる必要はありません
+  THIRD_PARTY_NOTICES.txt  同梱している第三者ソフトのライセンス
 
 使い方
   1. qvd-host.exe をダブルクリック -> タスクトレイに常駐（ウィンドウは出ません）

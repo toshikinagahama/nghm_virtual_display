@@ -1,4 +1,4 @@
-# Quest Virtual Display
+# NGHM Virtual Display
 
 PC（Mac / Windows）の画面を、USB 有線で Meta Quest 3 の中に大きく並べて表示するアプリ。
 
@@ -19,8 +19,8 @@ PC（Mac / Windows）の画面を、USB 有線で Meta Quest 3 の中に大き�
 
 | ファイル | 中身 |
 |---|---|
-| `QuestVirtualDisplay-mac.zip` | Mac のメニューバーアプリ（adb と Quest アプリを同梱） |
-| `QuestVirtualDisplay-win.zip` | Windows のタスクトレイアプリ（adb と Quest アプリを同梱） |
+| `NGHMVirtualDisplay-mac.zip` | Mac のメニューバーアプリ（adb と Quest アプリを同梱） |
+| `NGHMVirtualDisplay-win.zip` | Windows のタスクトレイアプリ（adb と Quest アプリを同梱） |
 
 どちらも、PC に adb や Android の開発ツールを別に入れる必要はありません。
 
@@ -35,20 +35,20 @@ Quest アプリはストア経由ではなく USB で入れる（PC 側のアプ
 
 動作環境: macOS 14 以降。
 
-1. `QuestVirtualDisplay-mac.zip` を展開して、`Quest Virtual Display.app` をアプリケーションフォルダに移す。
+1. `NGHMVirtualDisplay-mac.zip` を展開して、中の `NGHM Virtual Display.app` をアプリケーションフォルダに移す。
 2. 開く。開発元が未確認のアプリなので、初回は右クリック →「開く」で開く（それでも開けないときは、システム設定 → プライバシーとセキュリティ の下の「このまま開く」）。
 3. メニューバーにアイコンが出る。初回は「画面収録」の許可を求められるので、システム設定で許可してからメニューの「画面収録を許可してから再起動」を押す。
 4. Quest を USB でつなぐ。Quest アプリのインストール（更新）・起動・接続まで自動で行う。
 
 メニューバーからは、表示モード（拡張 / ミラーリング）、音声の出力先（Mac / Quest）、ログイン時に起動、を切り替えられる。設定と負荷（フレームレート・遅延・帯域など）は http://127.0.0.1:47801 のダッシュボードで見られる。
 
-設定は `~/Library/Application Support/QuestVirtualDisplay/config.json` に保存される。
+設定は `~/Library/Application Support/NGHMVirtualDisplay/config.json` に保存される。
 
 ## 使い方（Windows）
 
 動作環境: Windows 10（2004 以降）/ 11。
 
-1. `QuestVirtualDisplay-win.zip` を展開する（フォルダの中身はそのままにしておく）。
+1. `NGHMVirtualDisplay-win.zip` を展開する（フォルダの中身はそのままにしておく）。
 2. `qvd-host.exe` をダブルクリック。署名のない exe なので、SmartScreen の警告が出たら「詳細情報」→「実行」。
 3. タスクトレイにアイコンが出る。Quest を USB でつなぐと、Quest アプリのインストール（更新）・起動・接続まで自動で行う。
 
@@ -138,8 +138,8 @@ PC が Quest を認識しない場合は、Windows に Quest の ADB ドライ�
 | コマンド | 内容 |
 |---|---|
 | `tools/run_mac.sh` | 開発用。ビルド → Quest にインストール → `adb reverse` → Quest アプリ起動 → Mac ホスト起動 まで全部やる |
-| `tools/build_mac_app.sh` | `host-mac/dist/Quest Virtual Display.app` と配布用の `QuestVirtualDisplay-mac.zip` を作る（adb と Quest アプリを同梱、ad-hoc 署名） |
-| `tools/build_win_dist.sh` | `host-win/dist/QuestVirtualDisplay-win.zip` を作る（Mac からクロスビルド。Google の Android SDK Platform-Tools から adb を同梱） |
+| `tools/build_mac_app.sh` | `host-mac/dist/NGHM Virtual Display.app` と配布用の `NGHMVirtualDisplay-mac.zip` を作る（adb と Quest アプリを同梱、ad-hoc 署名） |
+| `tools/build_win_dist.sh` | `host-win/dist/NGHMVirtualDisplay-win.zip` を作る（Mac からクロスビルド。Google の Android SDK Platform-Tools から adb を同梱） |
 
 Quest なしでホストだけ試す: `host-mac/.build/debug/qvd-host` を起動して `python3 tools/fake_client.py`。
 
@@ -155,6 +155,7 @@ Quest なしでホストだけ試す: `host-mac/.build/debug/qvd-host` を起動
 ## 注意
 
 - 署名なしの個人用アプリです。Mac は ad-hoc 署名、Quest アプリは Android のデバッグ鍵で署名しています。
+- Meta、Meta Quest は Meta Platforms, Inc. の商標です。このアプリは Meta とは関係のない個人のプロジェクトです。
 - 会社の PC で使う場合は、社内のルール（ソフトの持ち込み、画面を外部機器に映すこと）を確認してください。
 - 同梱の adb は Google の [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) です（ライセンスは各 zip 内の NOTICE）。
 
@@ -167,3 +168,6 @@ Quest なしでホストだけ試す: `host-mac/.build/debug/qvd-host` を起動
 - `quest-client/app/src/main/cpp/third_party/stb_truetype.h`: パブリックドメイン（または MIT）
 - OpenXR Loader（Quest アプリに同梱）: Apache License 2.0
 - adb（配布 zip に同梱）: Google の Android SDK Platform-Tools（ライセンスは zip 内の NOTICE）
+- LLVM libc++（Quest アプリに同梱）: Apache License 2.0 with LLVM Exceptions
+
+配布 zip には、これらのライセンスをまとめた [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) を入れている。

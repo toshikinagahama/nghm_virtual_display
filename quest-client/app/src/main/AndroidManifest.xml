@@ -23,7 +23,7 @@
     </queries>
 
     <application
-        android:label="Quest Virtual Display"
+        android:label="NGHM Virtual Display"
         android:hasCode="false"
         android:allowBackup="false">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s|questpro|quest2" />

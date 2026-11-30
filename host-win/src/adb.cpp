@@ -29,7 +29,7 @@ void AdbWatcher::start() {
         wchar_t found[MAX_PATH];
         if (SearchPathW(nullptr, L"adb.exe", nullptr, MAX_PATH, found, nullptr)) adb_ = found;
     }
-    if (fileExists(dir_ + L"QuestVirtualDisplay.apk")) apk_ = dir_ + L"QuestVirtualDisplay.apk";
+    if (fileExists(dir_ + L"NGHMVirtualDisplay.apk")) apk_ = dir_ + L"NGHMVirtualDisplay.apk";
     if (adb_.empty()) {
         setStatus("adb が見つかりません（platform-tools をこのフォルダに置いてください）");
         qlog("adb not found: put platform-tools next to qvd-host.exe");
@@ -117,7 +117,7 @@ static std::wstring stampFile(const std::string& serial) {
     wchar_t* base = nullptr;
     std::wstring dir = L".";
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &base))) {
-        dir = std::wstring(base) + L"\\QuestVirtualDisplay";
+        dir = std::wstring(base) + L"\\NGHMVirtualDisplay";
         CoTaskMemFree(base);
     }
     CreateDirectoryW(dir.c_str(), nullptr);

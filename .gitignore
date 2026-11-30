@@ -19,6 +19,6 @@ host-win/out/
 *.log
 host-win/dist/*.zip
 host-win/dist/qvd-host.exe
-host-win/dist/QuestVirtualDisplay.apk
+host-win/dist/NGHMVirtualDisplay.apk
 host-win/dist/platform-tools/
 host-mac/dist/

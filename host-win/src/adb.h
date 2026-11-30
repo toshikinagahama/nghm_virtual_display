@@ -1,5 +1,5 @@
 // Plug-and-play: polls `adb devices`; when a Quest appears, sets up `adb reverse`, installs/updates the
-// Quest app (QuestVirtualDisplay.apk next to the exe) and launches it. adb is platform-tools\adb.exe next
+// Quest app (NGHMVirtualDisplay.apk next to the exe) and launches it. adb is platform-tools\adb.exe next
 // to the exe (Android SDK Platform-Tools zip, nothing to install) or adb on PATH.
 #pragma once
 #include <atomic>

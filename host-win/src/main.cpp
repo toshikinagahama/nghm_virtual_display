@@ -1,4 +1,4 @@
-// Quest Virtual Display — Windows host.
+// NGHM Virtual Display — Windows host.
 // Same protocol, dashboard and behaviour as the Mac host (host-mac/Sources/QVDHost/App.swift).
 #include <winsock2.h>
 
@@ -672,7 +672,8 @@ enum : UINT { ID_DASH = 100, ID_RECENTER, ID_EXT, ID_MIRROR, ID_AUDIO_PC, ID_AUD
 NOTIFYICONDATAW gNid{};
 UINT gTaskbarCreated = 0;
 const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const wchar_t* kRunValue = L"QuestVirtualDisplay";
+const wchar_t* kRunValue = L"NGHMVirtualDisplay";
+const wchar_t* kOldRunValue = L"QuestVirtualDisplay";  // name before the rename
 
 std::wstring exePath() {
     wchar_t p[MAX_PATH];
@@ -684,8 +685,9 @@ bool startupEnabled() {
     HKEY k;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
     bool on = RegQueryValueExW(k, kRunValue, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+    bool old = RegQueryValueExW(k, kOldRunValue, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
     RegCloseKey(k);
-    return on;
+    return on || old;
 }
 
 void setStartup(bool on) {
@@ -697,6 +699,7 @@ void setStartup(bool on) {
     } else {
         RegDeleteValueW(k, kRunValue);
     }
+    RegDeleteValueW(k, kOldRunValue);  // drop the entry from before the rename
     RegCloseKey(k);
 }
 
@@ -708,12 +711,12 @@ void addTrayIcon(HWND hwnd) {
     gNid.uCallbackMessage = WM_TRAY;
     gNid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
     if (!gNid.hIcon) gNid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy(gNid.szTip, L"Quest Virtual Display");
+    wcscpy(gNid.szTip, L"NGHM Virtual Display");
     Shell_NotifyIconW(NIM_ADD, &gNid);
 }
 
 void updateTip() {
-    std::wstring tip = L"Quest Virtual Display\n" + widen(gApp->status());
+    std::wstring tip = L"NGHM Virtual Display\n" + widen(gApp->status());
     wcsncpy(gNid.szTip, tip.c_str(), 127);
     gNid.szTip[127] = 0;
     gNid.uFlags = NIF_TIP;
@@ -794,7 +797,7 @@ void runTray() {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"QvdTray";
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowW(L"QvdTray", L"Quest Virtual Display", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND hwnd = CreateWindowW(L"QvdTray", L"NGHM Virtual Display", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
     addTrayIcon(hwnd);
     SetTimer(hwnd, 1, 1000, nullptr);
     MSG m;
@@ -825,11 +828,12 @@ int main(int argc, char** argv) {
         else { fputs(kUsage, stderr); return a == "-h" || a == "--help" ? 0 : 2; }
     }
     // Only one host at a time (it owns the ports, the virtual displays and the mute state).
-    CreateMutexW(nullptr, TRUE, L"QuestVirtualDisplayHost");
+    CreateMutexW(nullptr, TRUE, L"NGHMVirtualDisplayHost");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(nullptr, L"Quest Virtual Display はすでに起動しています（タスクトレイ）。", L"Quest Virtual Display", MB_ICONINFORMATION);
+        MessageBoxW(nullptr, L"NGHM Virtual Display はすでに起動しています（タスクトレイ）。", L"NGHM Virtual Display", MB_ICONINFORMATION);
         return 0;
     }
+    if (startupEnabled()) setStartup(true);  // moves an autostart entry from before the rename to the new name
     if (console && AllocConsole()) { freopen("CONOUT$", "w", stderr); SetConsoleOutputCP(CP_UTF8); }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);  // real pixel sizes
     // Don't let Windows' power throttling (EcoQoS) slow us down, and keep the PC awake while streaming.
@@ -849,9 +853,9 @@ int main(int argc, char** argv) {
     static App app;
     gApp = &app;
     SetConsoleCtrlHandler(onConsoleEvent, TRUE);
-    qlog("Quest Virtual Display host (Windows)");
+    qlog("NGHM Virtual Display host (Windows)");
     if (!app.start(port, dashPort, mirror)) {
-        MessageBoxW(nullptr, L"起動できませんでした。qvd-host.log を確認してください。", L"Quest Virtual Display", MB_ICONERROR);
+        MessageBoxW(nullptr, L"起動できませんでした。qvd-host.log を確認してください。", L"NGHM Virtual Display", MB_ICONERROR);
         return 1;
     }
     static AdbWatcher adb(port);  // plug-and-play: adb reverse + install + launch when a Quest is plugged in

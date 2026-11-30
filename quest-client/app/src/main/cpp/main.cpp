@@ -1,4 +1,4 @@
-// Quest Virtual Display — OpenXR client.
+// NGHM Virtual Display — OpenXR client.
 //
 // Each PC display is decoded by AMediaCodec straight into an OpenXR Android surface swapchain and
 // shown as a quad (flat) or cylinder (curved) composition layer. No GL rendering of our own: the
@@ -404,7 +404,7 @@ bool initInstance(App& a) {
     android.applicationActivity = a.android->activity->clazz;
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
     ci.next = &android;
-    strncpy(ci.applicationInfo.applicationName, "QuestVirtualDisplay", XR_MAX_APPLICATION_NAME_SIZE);
+    strncpy(ci.applicationInfo.applicationName, "NGHMVirtualDisplay", XR_MAX_APPLICATION_NAME_SIZE);
     ci.applicationInfo.applicationVersion = 1;
     strncpy(ci.applicationInfo.engineName, "none", XR_MAX_ENGINE_NAME_SIZE);
     ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;

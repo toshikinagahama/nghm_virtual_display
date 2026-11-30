@@ -6,7 +6,7 @@ let dashboardHTML = #"""
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quest Virtual Display</title>
+<title>NGHM Virtual Display</title>
 <style>
   :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e6e8ee; --dim:#8a92a3; --accent:#5aa9ff; --ok:#4cc38a; --warn:#f2b84b; --bad:#ef6b6b; }
   * { box-sizing: border-box; }
@@ -44,7 +44,7 @@ let dashboardHTML = #"""
 </head>
 <body>
 <header>
-  <h1>Quest Virtual Display</h1>
+  <h1>NGHM Virtual Display</h1>
   <span id="conn" class="pill">未接続</span>
   <span class="hint" id="device"></span>
   <span style="flex:1"></span>

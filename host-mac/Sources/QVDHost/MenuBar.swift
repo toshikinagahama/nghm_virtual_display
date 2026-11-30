@@ -1,7 +1,7 @@
 import AppKit
 import ServiceManagement
 
-/// Menu bar UI used when the host runs as "Quest Virtual Display.app".
+/// Menu bar UI used when the host runs as "NGHM Virtual Display.app".
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
@@ -23,8 +23,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.adb = adb
         super.init()
         if let b = statusItem.button {
-            b.image = NSImage(systemSymbolName: "visionpro", accessibilityDescription: "Quest Virtual Display")
-                ?? NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "Quest Virtual Display")
+            b.image = NSImage(systemSymbolName: "visionpro", accessibilityDescription: "NGHM Virtual Display")
+                ?? NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "NGHM Virtual Display")
             b.imagePosition = .imageLeading
         }
         for i in [statusLine, detailLine, adbLine] { i.isEnabled = false }

@@ -22,7 +22,7 @@ final class AdbWatcher {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("adb").path { candidates.append(bundled) }
         candidates += [NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb", "/opt/homebrew/bin/adb", "/usr/local/bin/adb"]
         adb = candidates.first(where: { fm.isExecutableFile(atPath: $0) })
-        if let res = Bundle.main.resourceURL?.appendingPathComponent("QuestVirtualDisplay.apk"), fm.fileExists(atPath: res.path) {
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("NGHMVirtualDisplay.apk"), fm.fileExists(atPath: res.path) {
             apk = res
         } else {
             apk = nil

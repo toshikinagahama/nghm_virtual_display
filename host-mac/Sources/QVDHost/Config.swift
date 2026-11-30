@@ -81,10 +81,15 @@ struct AppConfig: Codable, Equatable {
     }
 
     static var fileURL: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("QuestVirtualDisplay", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("config.json")
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = support.appendingPathComponent("NGHMVirtualDisplay", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("config.json")
+        // Renamed from "QuestVirtualDisplay": carry the saved settings over once.
+        let old = support.appendingPathComponent("QuestVirtualDisplay/config.json")
+        if !fm.fileExists(atPath: url.path), fm.fileExists(atPath: old.path) { try? fm.copyItem(at: old, to: url) }
+        return url
     }
 
     static func load() -> AppConfig {

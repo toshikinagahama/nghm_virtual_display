@@ -113,15 +113,19 @@ AppConfig AppConfig::effective(int mirrorW, int mirrorH) const {
 
 static std::wstring configPath() {
     wchar_t* base = nullptr;
-    std::wstring dir;
+    std::wstring dir, oldDir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &base))) {
-        dir = std::wstring(base) + L"\\QuestVirtualDisplay";
+        dir = std::wstring(base) + L"\\NGHMVirtualDisplay";
+        oldDir = std::wstring(base) + L"\\QuestVirtualDisplay";  // name before the rename
         CoTaskMemFree(base);
     } else {
         dir = L".";
     }
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\config.json";
+    std::wstring path = dir + L"\\config.json";
+    // Carry the saved settings over once (fails harmlessly if there is nothing to copy or it already exists).
+    if (!oldDir.empty()) CopyFileW((oldDir + L"\\config.json").c_str(), path.c_str(), TRUE);
+    return path;
 }
 
 AppConfig AppConfig::load() {

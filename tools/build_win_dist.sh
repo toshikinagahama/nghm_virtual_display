@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds host-win/dist/QuestVirtualDisplay-win.zip: the Windows host, the Quest APK and adb, so nothing has to be
+# Builds host-win/dist/NGHMVirtualDisplay-win.zip: the Windows host, the Quest APK and adb, so nothing has to be
 # installed on the PC. adb comes from Google's Android SDK Platform-Tools for Windows (downloaded once and cached
 # in host-win/build/; delete that zip to fetch the latest again).
 set -e
@@ -22,8 +22,9 @@ mkdir -p "$DIST/platform-tools"
 unzip -q -j -o "$PT_ZIP" platform-tools/adb.exe platform-tools/AdbWinApi.dll platform-tools/AdbWinUsbApi.dll \
     platform-tools/NOTICE.txt platform-tools/source.properties -d "$DIST/platform-tools"
 cp host-win/build/qvd-host.exe "$DIST/qvd-host.exe"
-cp quest-client/app/build/outputs/apk/debug/app-debug.apk "$DIST/QuestVirtualDisplay.apk"
+cp THIRD_PARTY_NOTICES.txt "$DIST/THIRD_PARTY_NOTICES.txt"
+cp quest-client/app/build/outputs/apk/debug/app-debug.apk "$DIST/NGHMVirtualDisplay.apk"
 
-rm -f "$DIST/QuestVirtualDisplay-win.zip"
-(cd "$DIST" && zip -q -r QuestVirtualDisplay-win.zip qvd-host.exe run.bat README.txt QuestVirtualDisplay.apk platform-tools)
-echo "built: $DIST/QuestVirtualDisplay-win.zip ($(grep Pkg.Revision "$DIST/platform-tools/source.properties"))"
+rm -f "$DIST/NGHMVirtualDisplay-win.zip"
+(cd "$DIST" && zip -q -r NGHMVirtualDisplay-win.zip qvd-host.exe run.bat README.txt THIRD_PARTY_NOTICES.txt NGHMVirtualDisplay.apk platform-tools)
+echo "built: $DIST/NGHMVirtualDisplay-win.zip ($(grep Pkg.Revision "$DIST/platform-tools/source.properties"))"
