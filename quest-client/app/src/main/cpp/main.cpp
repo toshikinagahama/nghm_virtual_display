@@ -82,7 +82,7 @@ std::optional<AppConfig> parseConfig(const std::vector<uint8_t>& payload) {
     c.passthrough = v["background"].string("passthrough") != "dark";
     c.audioOutput = v["audioOutput"].string("mac");
     c.mirror = v["mode"].string("extended") == "mirror";
-    c.fixedDisplays = v["fixedDisplays"].boolean(false) || c.mirror;
+    c.fixedDisplays = v["fixedDisplays"].boolean(false);  // Windows sets it in mirror mode; the Mac adds extended screens
     c.notice = v["notice"].string();
     c.handInput = v["handInput"].boolean(true);
     c.powerSave = v["powerSave"].boolean(false);

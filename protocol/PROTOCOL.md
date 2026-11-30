@@ -95,7 +95,7 @@
 | `layout` | `id, yawDeg, pitchDeg, distanceM, radiusM, heightM` | 掴んで動かした画面の新しい配置 |
 | `resolution` | `id, width, height` | 解像度変更（その画面だけ作り直し） |
 | `shape` | `id, shape` | `flat` / `curved` |
-| `add` | — | 最後の画面の右隣に1枚追加（最大4） |
+| `add` | — | 最後の画面の右隣に1枚追加（最大4）。Macはミラー中も可（2枚目以降は拡張ディスプレイ） |
 | `remove` | `id` | 削除（後ろの画面は作り直さず番号だけ詰める） |
 | `audio` | `output` | `mac` / `quest` |
 | `background` | `value` | `passthrough` / `dark` |

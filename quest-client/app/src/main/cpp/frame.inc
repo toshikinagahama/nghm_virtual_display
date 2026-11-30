@@ -321,30 +321,31 @@ void drawPanelImpl(App& a) {
     y += 90;
     for (int i = 0; i < n; i++) {
         const DisplayConfig d = cfg.displays[size_t(i)];
-        f.draw(c, 40, y + 10, mirror ? "PC画面" : "画面 " + std::to_string(i + 1), 32, text);
+        const bool mirrored = mirror && i == 0;  // display 0 mirrors the PC; the rest are extended screens
+        f.draw(c, 40, y + 10, mirrored ? "PC画面" : "画面 " + std::to_string(i + 1), 32, text);
         int ri = resIndex(d);
         auto setRes = [&a, i](int idx) {
             const Res& r = kResolutions[(idx + kResCount) % kResCount];
             sendControl(a, "{\"op\":\"resolution\",\"id\":" + std::to_string(i) + ",\"width\":" + std::to_string(r.w) +
                                ",\"height\":" + std::to_string(r.h) + "}");
         };
-        button({170, y, 56, 60}, "◀", btn, [=] { setRes(ri - 1); }, !mirror);
+        button({170, y, 56, 60}, "◀", btn, [=] { setRes(ri - 1); }, !mirrored);
         char label[64];
-        if (mirror) snprintf(label, sizeof(label), "%dx%d", d.width, d.height);
+        if (mirrored) snprintf(label, sizeof(label), "%dx%d", d.width, d.height);
         else snprintf(label, sizeof(label), "%s %dx%d", kResolutions[ri].label, d.width, d.height);
         int lw = f.measure(label, 28);
         f.draw(c, 236 + (300 - lw) / 2, y + 12, label, 28, text);
-        button({546, y, 56, 60}, "▶", btn, [=] { setRes(ri + 1); }, !mirror);
+        button({546, y, 56, 60}, "▶", btn, [=] { setRes(ri + 1); }, !mirrored);
         bool flat = d.shape == "flat";
         button({620, y, 170, 60}, flat ? "平面" : "湾曲", btn, [&a, i, flat] {
             sendControl(a, "{\"op\":\"shape\",\"id\":" + std::to_string(i) + ",\"shape\":\"" + (flat ? "curved" : "flat") + "\"}");
         });
         button({808, y, 176, 60}, "削除", danger, [&a, i] {
             sendControl(a, "{\"op\":\"remove\",\"id\":" + std::to_string(i) + "}");
-        }, n > 1 && !cfg.fixedDisplays);
+        }, n > 1 && !cfg.fixedDisplays && !mirrored);
         y += 84;
     }
-    const char* addLabel = mirror ? "ミラー中はPCの画面は消灯" : (cfg.fixedDisplays ? "画面の数 = つないだモニター/ダミープラグの数" : "＋ 画面を追加");
+    const char* addLabel = !cfg.fixedDisplays ? "＋ 画面を追加" : (mirror ? "ミラー中はPCの画面は消灯" : "画面の数 = つないだモニター/ダミープラグの数");
     button({40, y, 944, 64}, addLabel, btn, [&a] { sendControl(a, "{\"op\":\"add\"}"); },
            n < qvd::kMaxDisplays && !cfg.fixedDisplays);
     y += 110;

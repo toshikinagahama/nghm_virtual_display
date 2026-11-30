@@ -69,17 +69,16 @@ struct AppConfig: Codable, Equatable {
         if let data = try? enc.encode(self) { try? data.write(to: Self.fileURL) }
     }
 
-    /// What actually runs: in mirror mode a single screen at the Mac's own resolution, laid out like display 0.
+    /// What actually runs: in mirror mode display 0 shows the Mac's main screen at its own resolution;
+    /// any further displays stay virtual extended displays.
     func effective() -> AppConfig {
         guard mode == "mirror" else { return self }
         var c = self
-        var d = displays.first ?? DisplayConfig(id: 0)
+        if c.displays.isEmpty { c.displays = [DisplayConfig(id: 0)] }
         let (w, h) = MacScreen.mirrorSize()
-        d.id = 0
-        d.width = w
-        d.height = h
-        d.hiDPI = false
-        c.displays = [d]
+        c.displays[0].width = w
+        c.displays[0].height = h
+        c.displays[0].hiDPI = false
         return c
     }
 

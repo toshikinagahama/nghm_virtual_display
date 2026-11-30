@@ -95,7 +95,7 @@ final class App {
             if id < pipelines.count { pipelines[id].stop() }
             let eff = config.effective()
             let p = DisplayPipeline(config: eff.displays[id], server: server, dumpDir: dumpDir,
-                                    mirror: config.mode == "mirror" ? MacScreen.mainID : nil)
+                                    mirror: config.mode == "mirror" && id == 0 ? MacScreen.mainID : nil)
             if id < pipelines.count { pipelines[id] = p } else { pipelines.append(p) }
         }
         // Pipelines beyond the current list (display count increased) were appended above in order.
@@ -113,7 +113,7 @@ final class App {
                     let eff = config.effective()
                     guard id < eff.displays.count else { break }
                     pipelines[id] = DisplayPipeline(config: eff.displays[id], server: server, dumpDir: dumpDir,
-                                                    mirror: config.mode == "mirror" ? MacScreen.mainID : nil)
+                                                    mirror: config.mode == "mirror" && id == 0 ? MacScreen.mainID : nil)
                 }
             }
             pipelines[id].requestKeyframe()
@@ -262,18 +262,18 @@ final class App {
             if let v = num("distanceM") { c.displays[id].distanceM = v }
             if let v = num("radiusM") { c.displays[id].radiusM = v }
             if let v = num("heightM") { c.displays[id].heightM = v }
-        case "resolution" where valid && c.mode != "mirror":
+        case "resolution" where valid && !(c.mode == "mirror" && id == 0):
             if let w = num("width"), let h = num("height") { c.displays[id].width = Int(w); c.displays[id].height = Int(h) }
         case "shape" where valid:
             c.displays[id].shape = (o["shape"] as? String) == "flat" ? "flat" : "curved"
-        case "add" where c.displays.count < QVD.maxDisplays && c.mode != "mirror":
+        case "add" where c.displays.count < QVD.maxDisplays:
             var d = c.displays.last ?? DisplayConfig(id: 0)
             d.id = c.displays.count
             // Place it to the right of the last screen.
             let span = d.shape == "curved" ? d.widthM / d.radiusM * 180 / .pi : 2 * atan(d.widthM / 2 / d.distanceM) * 180 / .pi
             d.yawDeg -= span + 2
             c.displays.append(d)
-        case "remove" where valid && c.displays.count > 1 && c.mode != "mirror":
+        case "remove" where valid && c.displays.count > 1 && !(c.mode == "mirror" && id == 0):
             await removeDisplay(id)
             return
         case "audio":
